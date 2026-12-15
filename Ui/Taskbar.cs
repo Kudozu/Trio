@@ -35,7 +35,7 @@ sealed class TaskbarWidgets : IDisposable
         // Une icône apparaît près de l'horloge : les boutons proches se décalent.
         trayWatch.Tick += (_, _) => { foreach (var b in bars) b.CheckTray(); };
         // Une appli s'ouvre ou se ferme : les icônes du centre changent de largeur.
-        shell = new ShellWatcher(() => Debounce.Run("taskbar-zones", 700, () =>
+        shell = new ShellWatcher(() => Debounce.Run("taskbar-zones", 250, () => // vite : une appli qui s'ouvre élargit les icônes du centre
         {
             if (EnsureBars()) { foreach (var b in bars) b.ReadZones(); Refresh(); return; } // barre ajoutée ou retirée
             foreach (var b in bars) { b.ReadZones(); b.Layout(); }
@@ -251,13 +251,16 @@ sealed class TaskbarBar : IDisposable
 
     public void CheckTray() { if (!HasStrips) return; int l = TrayLeft(); if (l != trayLeft) { trayLeft = l; Layout(); } }
 
-    /// <summary>Place tous les boutons : d'abord ceux déplacés à la main, puis les autres à leur place par défaut.</summary>
+    string? lastMoved; // dernier bouton glissé : il garde sa place, les autres s'écartent
+
+    /// <summary>Place tous les boutons : d'abord le dernier glissé, puis ceux déplacés à la main, puis les autres à leur place par défaut.</summary>
     public void Layout()
     {
         var tb = Rect();
         if (tb.IsEmpty) return;
         float sc = Scale;
-        var blocked = Blocked(sc);
+        var windows = Blocked(sc);
+        var blocked = new List<(int L, int R)>(windows);
         var saved = app.Settings.TaskbarX;
         placed.Clear();
 
@@ -265,12 +268,14 @@ sealed class TaskbarBar : IDisposable
         {
             var st = strips[key];
             int left = Fit(desired, st.StripWidth, tb.Left, tb.Right, blocked);
+            // Plus aucune place libre sur la barre : masqué plutôt que posé sur un bouton de Windows.
+            if (Overlaps(left, st.StripWidth, windows) || Overlaps(left, st.StripWidth, placed.Values)) { st.HideStrip(); return; }
             blocked.Add((left, left + st.StripWidth));
             placed[key] = (left, left + st.StripWidth);
             st.Place(left);
         }
 
-        var visible = strips.Where(p => p.Value.StripWidth > 0).Select(p => p.Key).ToList();
+        var visible = strips.Where(p => p.Value.StripWidth > 0).Select(p => p.Key).OrderBy(k => k != lastMoved).ToList();
         foreach (var k in visible) if (saved.TryGetValue(SaveKey(k), out int x)) Put(k, x);
 
         // Par défaut : logo, micro, sortie et lecteur juste à gauche des icônes du centre, batteries juste à gauche de la zone de notification.
@@ -279,28 +284,33 @@ sealed class TaskbarBar : IDisposable
         foreach (var k in Enumerable.Reverse(TaskbarWidgets.MediaKeys).Where(k => visible.Contains(k) && !saved.ContainsKey(SaveKey(k))))
         {
             Put(k, anchor - strips[k].StripWidth);
-            anchor = placed[k].L;
+            if (placed.TryGetValue(k, out var pl)) anchor = pl.L;
         }
         anchor = (trayLeft > 0 ? trayLeft : tb.Right - (int)(240 * sc)) - (int)(8 * sc);
         foreach (var k in Enumerable.Reverse(batteryKeys).Where(k => visible.Contains(k) && !saved.ContainsKey(SaveKey(k))))
         {
             Put(k, anchor - strips[k].StripWidth);
-            anchor = placed[k].L;
+            if (placed.TryGetValue(k, out var pl)) anchor = pl.L;
         }
     }
 
-    /// <summary>Glisser : le bouton suit la souris mais saute par-dessus les boutons de Windows et les autres boutons Trio.</summary>
+    /// <summary>
+    /// Glisser : le bouton suit la souris en glissant ; les autres boutons Trio s'écartent en glissant aussi.
+    /// Il ne se pose jamais sur un bouton de Windows : il les saute (fondu) au lieu de passer dessus.
+    /// </summary>
     void DragTo(TaskbarStrip st, int desired)
     {
-        var tb = Rect();
-        var blocked = Blocked(Scale);
-        blocked.AddRange(placed.Where(p => p.Key != st.Key).Select(p => p.Value));
-        int left = Fit(desired, st.StripWidth, tb.Left, tb.Right, blocked);
-        placed[st.Key] = (left, left + st.StripWidth);
-        app.Settings.TaskbarX[SaveKey(st.Key)] = left;
+        lastMoved = st.Key;
+        app.Settings.TaskbarX[SaveKey(st.Key)] = desired;
+        Layout();
+        if (placed.TryGetValue(st.Key, out var p)) app.Settings.TaskbarX[SaveKey(st.Key)] = p.L; // la place réellement prise
         app.Settings.Save();
-        st.Place(left);
     }
+
+    static bool Overlaps(int left, int w, IEnumerable<(int L, int R)> zones) => zones.Any(z => left < z.R && left + w > z.L);
+
+    /// <summary>Vrai si aller de <paramref name="from"/> à <paramref name="to"/> ferait passer le bouton sur un bouton de Windows.</summary>
+    public bool CrossesWindows(int from, int to, int w) => Overlaps(Math.Min(from, to), Math.Abs(to - from) + w, Blocked(Scale));
 
     /// <summary>Zones interdites : boutons de Windows (avec une petite marge) et zone de notification à jour.</summary>
     List<(int L, int R)> Blocked(float sc)
@@ -447,6 +457,7 @@ sealed class TaskbarStrip : Form
         TopLevel = false; // fenêtre enfant (WS_CHILD), insérée dans la barre à la création
         // L'Explorateur a redémarré : notre fenêtre a disparu avec l'ancienne barre, on se réinsère dans la nouvelle.
         reattach.Tick += (_, _) => { if (bar.Handle() != IntPtr.Zero) { reattach.Stop(); Render(); } };
+        anim.Tick += (_, _) => Step();
     }
 
     protected override bool ShowWithoutActivation => true;
@@ -501,12 +512,52 @@ sealed class TaskbarStrip : Form
         if (Visible) Render();
     }
 
+    // Déplacement animé : glisse vers sa nouvelle place, ou fondu s'il devrait passer sur un bouton de Windows.
+    readonly WinTimer anim = new() { Interval = 15 };
+    int target = int.MinValue;
+    bool fading, fadingIn;
+    byte alpha = 255;
+
     public void Place(int left)
     {
-        if (left == screenLeft && !dirty && Visible) return;
-        screenLeft = left;
-        dirty = false;
-        Render();
+        if (!Visible || screenLeft == int.MinValue) { anim.Stop(); (screenLeft, target, alpha, dirty) = (left, left, 255, false); Render(); return; }
+        if (dirty) { dirty = false; Render(); }
+        if (left == target) return;
+        target = left;
+        if (!anim.Enabled) { fading = bar.CrossesWindows(screenLeft, target, StripWidth); fadingIn = false; anim.Start(); }
+        else if (!fading && bar.CrossesWindows(screenLeft, target, StripWidth)) { fading = true; fadingIn = false; }
+    }
+
+    /// <summary>Plus de place libre : caché (jamais posé sur un bouton de Windows).</summary>
+    public void HideStrip() { anim.Stop(); target = int.MinValue; if (Visible) Hide(); }
+
+    void Step()
+    {
+        if (fading)
+        {
+            // Disparaît, saute, réapparaît : ne passe jamais au-dessus des boutons de Windows.
+            if (!fadingIn) { alpha = (byte)Math.Max(0, alpha - 85); if (alpha == 0) { screenLeft = target; fadingIn = true; } }
+            else { alpha = (byte)Math.Min(255, alpha + 85); if (alpha == 255) { fading = bar.CrossesWindows(screenLeft, target, StripWidth); fadingIn = false; if (!fading && screenLeft == target) anim.Stop(); } } // la cible a encore bougé : on continue
+            Blend();
+            return;
+        }
+        int d = target - screenLeft;
+        int step = Math.Abs(d) <= 2 ? d : (int)Math.Round(d * 0.35);
+        screenLeft += step;
+        Blend();
+        if (screenLeft == target) anim.Stop();
+    }
+
+    /// <summary>Change seulement la position et l'opacité (sans redessiner le contenu).</summary>
+    void Blend()
+    {
+        if (!IsHandleCreated) return;
+        var tb = bar.Rect();
+        var pos = new Native.POINT { X = screenLeft - tb.Left, Y = 0 };
+        var size = new Native.SIZE { W = StripWidth, H = tb.Height };
+        var src = new Native.POINT();
+        var blend = new Native.BLENDFUNCTION { Op = 0, Flags = 0, Alpha = alpha, Format = 1 };
+        Native.UpdateLayeredWindow(Handle, IntPtr.Zero, ref pos, ref size, IntPtr.Zero, ref src, 0, ref blend, 2);
     }
 
     void Render()
@@ -567,7 +618,7 @@ sealed class TaskbarStrip : Form
             var pos = new Native.POINT { X = screenLeft - tb.Left, Y = 0 }; // fenêtre enfant : coordonnées dans la barre
             var size = new Native.SIZE { W = width, H = h };
             var src = new Native.POINT();
-            var blend = new Native.BLENDFUNCTION { Op = 0, Flags = 0, Alpha = 255, Format = 1 /* AC_SRC_ALPHA */ };
+            var blend = new Native.BLENDFUNCTION { Op = 0, Flags = 0, Alpha = alpha, Format = 1 /* AC_SRC_ALPHA */ };
             Native.UpdateLayeredWindow(Handle, screen, ref pos, ref size, mem, ref src, 0, ref blend, 2 /* ULW_ALPHA */);
         }
         finally
@@ -631,7 +682,7 @@ sealed class TaskbarStrip : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { tip.Dispose(); reattach.Dispose(); }
+        if (disposing) { tip.Dispose(); reattach.Dispose(); anim.Dispose(); }
         base.Dispose(disposing);
     }
 }

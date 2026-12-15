@@ -131,6 +131,10 @@ sealed class TrayApp : ApplicationContext
     public ToolsFlyout Tools => tools ??= new ToolsFlyout();
     public SettingsFlyout SettingsPage => settingsPage ??= new SettingsFlyout();
 
+    Flyout[]? mainPanels;
+    /// <summary>Panneaux de la fenêtre de l'appli, à part de ceux de la barre : cliquer un bouton de la barre ouvre toujours sa petite page.</summary>
+    public Flyout[] MainPanels => mainPanels ??= new Flyout[] { new BatteryFlyout(Battery, this), new VolumeFlyout(Volume, this), new MicFlyout(Mic, this), new ToolsFlyout(), new SettingsFlyout() };
+
     MainWindow? main;
 
     /// <summary>Ouvre la fenêtre Trio (les trois panneaux), ou la ramène devant.</summary>
@@ -146,18 +150,6 @@ sealed class TrayApp : ApplicationContext
         if (main.WindowState == FormWindowState.Minimized) main.WindowState = FormWindowState.Normal;
         main.Activate();
         Native.SetForegroundWindow(main.Handle);
-    }
-
-    /// <summary>Si la fenêtre de l'appli est ouverte, y affiche ce panneau (au lieu d'un panneau au-dessus de la barre).</summary>
-    public bool ShowInMain(Flyout f)
-    {
-        if (main == null || !main.Shows(f)) return false;
-        MicModule.RememberWindow();
-        main.Select(f);
-        if (main.WindowState == FormWindowState.Minimized) main.WindowState = FormWindowState.Normal;
-        main.Activate();
-        Native.SetForegroundWindow(main.Handle);
-        return true;
     }
 
     /// <summary>Menu clic droit commun aux trois icônes.</summary>

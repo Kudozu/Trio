@@ -71,7 +71,7 @@ sealed class MicFlyout : TabbedFlyout
             rows.Add(mic = new MicCard(m, App) { Height = S(256) });
             mic.Sync(listening);
             rows.Add(test = new TestCard(m, this) { Height = S(112) });
-            rows.Add(Section("Micro par application"));
+            rows.Add(Section("Micro de chaque application"));
             var micApps = m.MicApps();
             if (micApps.Count == 0) rows.Add(Row("Aucune appli n'a encore utilisé le micro", "Lancez Discord, un jeu… : il apparaîtra ici."));
             foreach (var a in micApps)
@@ -97,20 +97,11 @@ sealed class MicFlyout : TabbedFlyout
         {
             rows.Add(Section("Dictée de Windows"));
             rows.Add(ButtonRow("Dictée continue", "Activez-la, puis cliquez dans n'importe quel champ de texte : la dictée de Windows s'y ouvre à chaque fois. Recliquez pour l'arrêter. Aucune IA ne tourne dans " + AppInfo.Name + ".", m.Dictating ? "Arrêter" : "Activer", () => { m.ToggleDictation(); Rebuild(); }));
-            rows.Add(HotkeyRow("Raccourci", "Cliquez, puis tapez la combinaison. Un appui ouvre ou ferme la dictée.", s.DictationHotkey, v => { s.DictationHotkey = v; m.UpdateIcon(true); }));
             rows.Add(ToggleRow("Réactiver le micro pour dicter", "S'il était coupé.", s.DictationUnmute, v => s.DictationUnmute = v));
             rows.Add(ButtonRow("Langue et options de la dictée", "Réglées dans Windows.", "Ouvrir", () => Process.Start(new ProcessStartInfo("ms-settings:speech") { UseShellExecute = true })));
             return;
         }
 
-        rows.Add(Section("Raccourci micro"));
-        rows.Add(HotkeyRow("Raccourci", "Cliquez, puis tapez la combinaison.", s.MicHotkey, v => { s.MicHotkey = v; m.UpdateIcon(true); }));
-        rows.Add(ChoiceRow("Mode", null, new[] { "Couper / réactiver", "Appuyer pour parler", "Appuyer pour couper" }, s.MicMode, v => { s.MicMode = v; if (v == 1) m.SetMute(true, false); }));
-        rows.Add(ChoiceRow("Clic sur l'icône", null, new[] { "Couper / réactiver", "Ouvrir ce panneau" }, s.MicLeftClick, v => s.MicLeftClick = v));
-        rows.Add(Section("Barre des tâches"));
-        rows.Add(ScreenRow("Bouton micro", "Couper / réactiver. Glissez-le pour le déplacer.", "mic"));
-        rows.Add(ToggleRow("Montrer quand je parle", "Une petite barre bouge sous le bouton micro (micro actif seulement).", s.TaskbarMicLevel, v => { s.TaskbarMicLevel = v; App.Taskbar.Refresh(); }));
-        rows.Add(ScreenRow("Bouton dictée", "Dictée continue de Windows.", "dictate"));
         rows.Add(Section("Automatique"));
         rows.Add(ToggleRow("Couper le micro au démarrage", null, s.MicMuteOnStartup, v => s.MicMuteOnStartup = v));
         rows.Add(ToggleRow("Couper quand le PC est verrouillé", null, s.MicMuteOnLock, v => s.MicMuteOnLock = v));

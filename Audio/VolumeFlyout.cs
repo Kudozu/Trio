@@ -59,10 +59,16 @@ sealed class VolumeFlyout : TabbedFlyout
         if (tab == 0)
         {
             list.Add(Section("Lecture en cours"));
-            if (!m.Media.HasSession) list.Add(Row("Rien en lecture", "Lancez une musique ou une vidéo (Spotify, YouTube, Deezer…) : elle apparaîtra ici."));
+            if (!m.Media.HasSession) list.Add(Row("Rien en lecture", "Ouvrez une page avec du son (YouTube, Spotify…) dans n'importe quel navigateur : elle apparaîtra ici."));
             else
             {
                 list.Add(player = new PlayerCard(m.Media) { Height = S(318) });
+                if (m.Media.Others.Count > 0)
+                {
+                    list.Add(Section("Autres pages et applis qui font du son"));
+                    foreach (var t in m.Media.Others)
+                        list.Add(ButtonRow(t.Title, t.AppName + (t.Playing ? " · en lecture" : " · en pause"), "Afficher", () => m.Media.Choose(t)));
+                }
                 LyricsRows(list);
             }
             return;
@@ -76,7 +82,7 @@ sealed class VolumeFlyout : TabbedFlyout
             device.Height = S(40);
             list.Add(device);
             list.Add(master = new MasterCard(m) { Height = S(64) });
-            list.Add(Section(m.Groups.Count == 0 ? "Aucune application n'émet de son" : "Applications"));
+            list.Add(Section(m.Groups.Count == 0 ? "Aucune application n'émet de son" : "Volume de chaque application"));
             foreach (var g in m.Groups)
             {
                 var r = new MixerRow(g) { Height = S(64) };
@@ -86,9 +92,6 @@ sealed class VolumeFlyout : TabbedFlyout
             return;
         }
 
-        list.Add(Section("Barre des tâches"));
-        list.Add(ScreenRow("Lecteur", "Icône de l'appli, précédent, lecture/pause, suivant.", "player"));
-        list.Add(ScreenRow("Sortie audio", "Un clic passe du casque aux enceintes ; clic droit pour choisir.", "output"));
         list.Add(Section("Mélangeur"));
         list.Add(ToggleRow("Afficher les sons système", null, s.ShowSystemSounds, v => { s.ShowSystemSounds = v; m.ScheduleReload(); }));
         list.Add(ButtonRow("Mélangeur de volume Windows", null, "Ouvrir", () => Process.Start(new ProcessStartInfo("ms-settings:apps-volume") { UseShellExecute = true })));

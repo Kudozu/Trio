@@ -13,7 +13,13 @@ sealed class MediaService
     public string Title { get; private set; } = "";
     public string Artist { get; private set; } = "";
     public bool Playing { get; private set; }
-    public bool HasSession => session != null && Title.Length > 0;
+    public bool HasSession => session != null; // dès qu'une page ou une appli a un lecteur, même en pause
+
+    /// <summary>Une autre lecture en cours (autre onglet, autre appli) : chaque page qui fait du son a la sienne.</summary>
+    public sealed record Track(GlobalSystemMediaTransportControlsSession Session, string Title, string AppName, bool Playing);
+    public List<Track> Others { get; private set; } = new();
+    GlobalSystemMediaTransportControlsSession? chosen; // lecture choisie dans la liste (sinon : celle qui joue)
+    readonly List<GlobalSystemMediaTransportControlsSession> watched = new();
     public Bitmap? Thumbnail { get; private set; }
     public string AppName { get; private set; } = "";
     public Bitmap? AppIcon { get; private set; }
@@ -31,6 +37,7 @@ sealed class MediaService
         {
             manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
             manager.CurrentSessionChanged += (_, _) => Post(Hook);
+            manager.SessionsChanged += (_, _) => Post(Hook); // un onglet commence ou arrête d'avoir un lecteur
             Hook();
         }
         catch (Exception ex) { Debug.WriteLine(ex); }
@@ -38,34 +45,54 @@ sealed class MediaService
 
     void Post(Action a) => ui.Post(_ => Debounce.Run("media", 100, a), null);
 
+    /// <summary>Suit toutes les lectures ; affiche celle choisie, sinon celle qui joue, sinon celle de Windows.</summary>
     void Hook()
     {
-        if (session != null)
-        {
-            session.MediaPropertiesChanged -= OnProps;
-            session.PlaybackInfoChanged -= OnPlayback;
-        }
-        session = manager?.GetCurrentSession();
-        if (session != null)
-        {
-            session.MediaPropertiesChanged += OnProps;
-            session.PlaybackInfoChanged += OnPlayback;
-        }
-        _ = RefreshAsync();
+        foreach (var s in watched) { s.MediaPropertiesChanged -= OnProps; s.PlaybackInfoChanged -= OnPlayback; }
+        watched.Clear();
+        List<GlobalSystemMediaTransportControlsSession> all;
+        try { all = manager?.GetSessions().ToList() ?? new(); } catch { all = new(); }
+        foreach (var s in all) { s.MediaPropertiesChanged += OnProps; s.PlaybackInfoChanged += OnPlayback; watched.Add(s); }
+        if (chosen != null && !all.Contains(chosen)) chosen = null;
+        static bool IsPlaying(GlobalSystemMediaTransportControlsSession s) { try { return s.GetPlaybackInfo()?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing; } catch { return false; } }
+        GlobalSystemMediaTransportControlsSession? current = null;
+        try { current = manager?.GetCurrentSession(); } catch { }
+        session = chosen
+            ?? (current != null && all.Contains(current) && IsPlaying(current) ? current : null)
+            ?? all.FirstOrDefault(IsPlaying) ?? (current != null && all.Contains(current) ? current : null) ?? all.FirstOrDefault();
+        _ = RefreshAsync(all);
     }
 
-    void OnProps(GlobalSystemMediaTransportControlsSession s, MediaPropertiesChangedEventArgs e) => Post(() => _ = RefreshAsync());
-    void OnPlayback(GlobalSystemMediaTransportControlsSession s, PlaybackInfoChangedEventArgs e) => Post(() => _ = RefreshAsync());
+    /// <summary>Affiche cette lecture à la place de la principale (lecteur et bouton de la barre).</summary>
+    public void Choose(Track t) { chosen = t.Session; Hook(); }
 
-    async Task RefreshAsync()
+    public static async void Toggle(Track t) { try { await t.Session.TryTogglePlayPauseAsync(); } catch { } }
+
+    void OnProps(GlobalSystemMediaTransportControlsSession s, MediaPropertiesChangedEventArgs e) => Post(Hook);
+    void OnPlayback(GlobalSystemMediaTransportControlsSession s, PlaybackInfoChangedEventArgs e) => Post(Hook); // une autre page démarre : elle passe devant
+
+    async Task RefreshAsync(List<GlobalSystemMediaTransportControlsSession> all)
     {
+        var others = new List<Track>();
+        foreach (var s in all)
+        {
+            if (ReferenceEquals(s, session)) continue;
+            try
+            {
+                var op = await s.TryGetMediaPropertiesAsync();
+                string app = ResolveAppName(s.SourceAppUserModelId);
+                others.Add(new(s, string.IsNullOrWhiteSpace(op?.Title) ? "Page sans titre" : op.Title, app, s.GetPlaybackInfo()?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing));
+            }
+            catch { }
+        }
+        Others = others;
         try
         {
             if (session == null) { Title = Artist = ""; Thumbnail = null; thumbRef = null; }
             else
             {
                 var p = await session.TryGetMediaPropertiesAsync();
-                string title = p?.Title ?? "", artist = p?.Artist ?? "";
+                string title = string.IsNullOrWhiteSpace(p?.Title) ? "Page sans titre" : p.Title, artist = p?.Artist ?? "";
                 if (title != Title || artist != Artist) { elapsed = TimeSpan.Zero; playingSince = null; } // nouveau morceau
                 Title = title;
                 Artist = artist;

@@ -35,7 +35,6 @@ public sealed class AppSettings
     // Micro
     public int MicMode { get; set; }            // 0 = basculer, 1 = appuyer pour parler, 2 = appuyer pour couper
     public int MicHotkey { get; set; } = (int)(Keys.Control | Keys.Alt | Keys.M);
-    public int MicLeftClick { get; set; } = 1;  // 0 = couper/réactiver, 1 = ouvrir le panneau (le bouton de la barre coupe déjà)
     public bool MicMuteOnStartup { get; set; }
     public bool MicMuteOnLock { get; set; }
     public bool MicUnmuteOnUnlock { get; set; }

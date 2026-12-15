@@ -88,7 +88,6 @@ abstract class Flyout : Form
             if (!Visible) Open(); // tab demandé par ShowTab alors que le panneau était en pause
             return;
         }
-        if (TrayApp.Instance.ShowInMain(this)) return; // fenêtre de l'appli ouverte : on y affiche ce panneau
         MicModule.RememberWindow();
         Open();
         Activate();

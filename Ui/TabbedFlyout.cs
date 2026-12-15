@@ -155,7 +155,7 @@ abstract class TabbedFlyout : Flyout
     protected void GeneralRows(List<Control> rows)
     {
         rows.Add(Section("Général"));
-        rows.Add(ButtonRow("Paramètres de l'appli", "Thème, démarrage, boutons de la barre sur chaque écran, raccourcis, mises à jour.", "Ouvrir", () => App.SettingsPage.ShowTab(0)));
+        rows.Add(ButtonRow("Paramètres de l'appli", "Thème, démarrage, boutons de la barre sur chaque écran, raccourcis, mises à jour.", "Ouvrir", () => { if (Host is MainWindow w) w.Select(4); else App.SettingsPage.ShowTab(0); }));
     }
 }
 

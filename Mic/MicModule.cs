@@ -22,7 +22,7 @@ sealed class MicModule : IDisposable
         overlay = new MuteOverlay(app, this);
         Icon.Notify.MouseClick += (_, e) =>
         {
-            if (e.Button == MouseButtons.Left) { if (S.MicLeftClick == 0) ToggleMute(); else Flyout.Toggle(); }
+            if (e.Button == MouseButtons.Left) Flyout.Toggle();
             else if (e.Button == MouseButtons.Middle) Flyout.Toggle();
         };
         Icon.Notify.ContextMenuStrip = app.TrayMenu(2,

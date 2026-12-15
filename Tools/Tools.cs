@@ -296,7 +296,8 @@ sealed class SettingsFlyout : TabbedFlyout
             return;
         }
         rows.Add(Section("Raccourcis clavier (partout, même en jeu)"));
-        rows.Add(HotkeyRow("Couper / réactiver le micro", "Le mode (appuyer pour parler…) se règle dans Micro.", s.MicHotkey, v => { s.MicHotkey = v; App.Mic.UpdateIcon(); }));
+        rows.Add(HotkeyRow("Micro", "Couper / réactiver, ou appuyer pour parler selon le mode ci-dessous.", s.MicHotkey, v => { s.MicHotkey = v; App.Mic.UpdateIcon(); }));
+        rows.Add(ChoiceRow("Mode du raccourci micro", null, new[] { "Couper / réactiver", "Appuyer pour parler", "Appuyer pour couper" }, s.MicMode, v => { s.MicMode = v; if (v == 1) App.Mic.SetMute(true, false); }));
         rows.Add(HotkeyRow("Dictée continue", null, s.DictationHotkey, v => s.DictationHotkey = v));
         rows.Add(HotkeyRow("Sortie audio suivante", "Casque ↔ enceintes.", s.OutputHotkey, v => s.OutputHotkey = v));
         for (int i = 0; i < s.Profiles.Count && i < s.ProfileHotkeys.Count; i++)

@@ -40,8 +40,6 @@ sealed class BatteryFlyout : TabbedFlyout
             return;
         }
 
-        rows.Add(Section("Barre des tâches"));
-        rows.Add(ScreenRow("Batteries", "Un bouton par appareil épinglé (sinon le plus faible).", "battery"));
         rows.Add(Section("Affichage sur la barre"));
         rows.Add(TaskbarPicker());
         rows.Add(Section("Apparence"));

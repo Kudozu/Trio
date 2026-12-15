@@ -16,7 +16,7 @@ sealed class MainWindow : Form
 
     public MainWindow(TrayApp app)
     {
-        panels = new Flyout[] { app.Battery.Flyout, app.Volume.Flyout, app.Mic.Flyout, app.Tools, app.SettingsPage };
+        panels = app.MainPanels;
         nav = new[]
         {
             new NavItem(Theme.BatteryGlyph(80), "Batteries"),
@@ -72,8 +72,6 @@ sealed class MainWindow : Form
         else p.Embed(this, PanelAt());
     }
 
-    public bool Shows(Flyout f) => Array.IndexOf(panels, f) >= 0;
-    public void Select(Flyout f) => Select(Array.IndexOf(panels, f));
 
     Point PanelAt() => new(SideW + S(8), S(8));
     Size PanelSize() => new(Math.Max(S(420), ClientSize.Width - SideW - S(16)), Math.Max(S(480), ClientSize.Height - S(16)));

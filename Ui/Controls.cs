@@ -105,7 +105,6 @@ sealed class Slider : PaintedControl
         Invalidate();
     }
 
-    protected override void OnMouseWheel(MouseEventArgs e) => Commit(value + Math.Sign(e.Delta) * 2);
 
     protected override bool IsInputKey(Keys k) => k is Keys.Left or Keys.Right or Keys.Up or Keys.Down || base.IsInputKey(k);
 
