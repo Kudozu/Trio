@@ -70,7 +70,6 @@ sealed class MicFlyout : TabbedFlyout
         {
             rows.Add(mic = new MicCard(m, App) { Height = S(256) });
             mic.Sync(listening);
-            rows.Add(test = new TestCard(m, this) { Height = S(112) });
             rows.Add(Section("Micro de chaque application"));
             var micApps = m.MicApps();
             if (micApps.Count == 0) rows.Add(Row("Aucune appli n'a encore utilisé le micro", "Lancez Discord, un jeu… : il apparaîtra ici."));
@@ -80,6 +79,7 @@ sealed class MicFlyout : TabbedFlyout
                 appRows.Add(r);
                 rows.Add(r);
             }
+            rows.Add(test = new TestCard(m, this) { Height = S(112) });
             rows.Add(Section("Tous les microphones de l'ordinateur"));
             var current = m.Device?.ID;
             foreach (var d in App.Audio.List(DataFlow.Capture))

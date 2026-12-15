@@ -18,6 +18,7 @@ sealed class TaskbarWidgets : IDisposable
 
     readonly TrayApp app;
     readonly List<TaskbarBar> bars = new(); // une par barre des tâches détectée (écran 1 = principale)
+    readonly WinTimer zoneWatch = new() { Interval = 15000 };
     readonly WinTimer trayWatch = new() { Interval = 1000 }; // shortcut: Windows ne signale pas quand la zone de notification change de largeur
     readonly WinTimer micMeter = new() { Interval = 100 };   // niveau du micro sur son bouton, seulement micro actif
     readonly ShellWatcher shell;
@@ -35,11 +36,15 @@ sealed class TaskbarWidgets : IDisposable
         // Une icône apparaît près de l'horloge : les boutons proches se décalent.
         trayWatch.Tick += (_, _) => { foreach (var b in bars) b.CheckTray(); };
         // Une appli s'ouvre ou se ferme : les icônes du centre changent de largeur.
-        shell = new ShellWatcher(() => Debounce.Run("taskbar-zones", 250, () => // vite : une appli qui s'ouvre élargit les icônes du centre
+        // Windows anime l'élargissement des icônes du centre : on relit leurs places pendant et après l'animation.
+        shell = new ShellWatcher(() =>
         {
-            if (EnsureBars()) { foreach (var b in bars) b.ReadZones(); Refresh(); return; } // barre ajoutée ou retirée
-            foreach (var b in bars) { b.ReadZones(); b.Layout(); }
-        }));
+            Debounce.Run("taskbar-zones", 250, RescanZones);
+            Debounce.Run("taskbar-zones-2", 1200, RescanZones);
+            Debounce.Run("taskbar-zones-3", 3000, RescanZones);
+        });
+        // shortcut: filet de sécurité (icône ajoutée sans nouvelle fenêtre…), relu toutes les 15 s (~20 ms) ; à remplacer si Windows signale un jour ces changements
+        zoneWatch.Tick += (_, _) => RescanZones();
         micMeter.Tick += (_, _) =>
         {
             float peak = 0;
@@ -48,6 +53,21 @@ sealed class TaskbarWidgets : IDisposable
         };
         foreach (var b in bars) b.ReadZones();
         Refresh();
+    }
+
+    /// <summary>Relit les places des icônes de Windows ; replace nos boutons seulement si elles ont changé.</summary>
+    void RescanZones()
+    {
+        if (EnsureBars()) { foreach (var b in bars) b.ReadZones(); Refresh(); return; } // barre ajoutée ou retirée
+        foreach (var b in bars) if (b.HasStrips && b.ReadZones()) b.Layout();
+    }
+
+    /// <summary>Bouton micro : panneau pour couper le micro partout ou appli par appli (reclic : le ferme).</summary>
+    void OpenMicPanel()
+    {
+        var f = app.Mic.Flyout;
+        if (f.Visible && f.Host == null) { f.Hide(); return; }
+        f.ShowTab(0);
     }
 
     void OnDisplay(object? s, EventArgs e) => app.Ui.Post(_ => { EnsureBars(); foreach (var b in bars) b.ReadZones(); Refresh(); }, null);
@@ -84,8 +104,8 @@ sealed class TaskbarWidgets : IDisposable
         var dim = Theme.TaskbarDark ? Color.FromArgb(150, 150, 150) : Color.FromArgb(110, 110, 110);
         var micMenu = app.Mic.Icon.Notify.ContextMenuStrip;
         var volMenu = app.Volume.Icon.Notify.ContextMenuStrip;
-        groups["mic"] = new() { new(muted ? Glyphs.MicOff : Glyphs.Mic, muted ? Theme.Danger : Theme.Ok, null, app.Mic.ToggleMute,
-            muted ? "Micro coupé — cliquer pour réactiver" : "Micro actif — cliquer pour couper", Menu: micMenu) };
+        groups["mic"] = new() { new(muted ? Glyphs.MicOff : Glyphs.Mic, muted ? Theme.Danger : Theme.Ok, null, OpenMicPanel,
+            (muted ? "Micro coupé" : "Micro actif") + " — cliquer pour couper le micro de chaque appli", Menu: micMenu) };
         groups["dictate"] = new() { new(Glyphs.Dictate, app.Mic.Dictating ? AppInfo.Brand : null, null, app.Mic.ToggleDictation,
             app.Mic.Dictating ? "Dictée continue active : cliquez dans un champ de texte pour y écrire en parlant. Cliquer ici pour arrêter."
                               : "Dictée continue : cliquer, puis cliquer dans les champs de texte où écrire en parlant", Menu: micMenu) };
@@ -130,6 +150,7 @@ sealed class TaskbarWidgets : IDisposable
             bars[i].Apply(mine, batteryKeys.Where(mine.ContainsKey).ToList());
         }
         trayWatch.Enabled = bars.Any(b => b.HasStrips);
+        zoneWatch.Enabled = trayWatch.Enabled;
         micMeter.Enabled = s.TaskbarMicLevel && !muted && bars.Any(b => b.Shows("mic"));
         if (!micMeter.Enabled) foreach (var b in bars) b.SetMicLevel(0);
         Memory.TrimSoon(10_000); // une fois l'activité retombée (titre, batterie, micro…), on rend la mémoire
@@ -147,6 +168,7 @@ sealed class TaskbarWidgets : IDisposable
     {
         SystemEvents.DisplaySettingsChanged -= OnDisplay;
         trayWatch.Dispose();
+        zoneWatch.Dispose();
         micMeter.Dispose();
         shell.Dispose();
         foreach (var b in bars) b.Dispose();
@@ -251,9 +273,8 @@ sealed class TaskbarBar : IDisposable
 
     public void CheckTray() { if (!HasStrips) return; int l = TrayLeft(); if (l != trayLeft) { trayLeft = l; Layout(); } }
 
-    string? lastMoved; // dernier bouton glissé : il garde sa place, les autres s'écartent
 
-    /// <summary>Place tous les boutons : d'abord le dernier glissé, puis ceux déplacés à la main, puis les autres à leur place par défaut.</summary>
+    /// <summary>Place tous les boutons : d'abord ceux déplacés à la main, puis les autres à leur place par défaut.</summary>
     public void Layout()
     {
         var tb = Rect();
@@ -264,10 +285,10 @@ sealed class TaskbarBar : IDisposable
         var saved = app.Settings.TaskbarX;
         placed.Clear();
 
-        void Put(string key, int desired)
+        void Put(string key, int desired, int dir = 0)
         {
             var st = strips[key];
-            int left = Fit(desired, st.StripWidth, tb.Left, tb.Right, blocked);
+            int left = Fit(desired, st.StripWidth, tb.Left, tb.Right, blocked, dir);
             // Plus aucune place libre sur la barre : masqué plutôt que posé sur un bouton de Windows.
             if (Overlaps(left, st.StripWidth, windows) || Overlaps(left, st.StripWidth, placed.Values)) { st.HideStrip(); return; }
             blocked.Add((left, left + st.StripWidth));
@@ -275,8 +296,29 @@ sealed class TaskbarBar : IDisposable
             st.Place(left);
         }
 
-        var visible = strips.Where(p => p.Value.StripWidth > 0).Select(p => p.Key).OrderBy(k => k != lastMoved).ToList();
-        foreach (var k in visible) if (saved.TryGetValue(SaveKey(k), out int x)) Put(k, x);
+        var visible = strips.Where(p => p.Value.StripWidth > 0).Select(p => p.Key).ToList();
+
+        // Boutons placés à la main : une icône de Windows qui s'élargit les pousse juste assez, dans l'ordre, sans qu'aucun saute par-dessus
+        // un autre ; ils reviennent à leur place dès qu'elle est libre (la place choisie reste enregistrée).
+        var mine = visible.Where(k => saved.ContainsKey(SaveKey(k))).Select(k => (Key: k, X: saved[SaveKey(k)], W: strips[k].StripWidth)).ToList();
+        int Away((string Key, int X, int W) s) // -1 : poussé vers la gauche (obstacle le plus proche à droite), +1 : vers la droite
+        {
+            int mid = s.X + s.W / 2;
+            var near = windows.OrderBy(z => mid < z.L ? z.L - mid : mid > z.R ? mid - z.R : 0).FirstOrDefault();
+            return windows.Count == 0 || mid < near.L + (near.R - near.L) / 2L ? -1 : 1; // déjà dessus : vers le bord le plus proche
+        }
+        int edge = int.MaxValue;
+        foreach (var s in mine.Where(s => Away(s) < 0).OrderByDescending(s => s.X))
+        {
+            Put(s.Key, Math.Min(s.X, edge - s.W), -1);
+            if (placed.TryGetValue(s.Key, out var p)) edge = p.L;
+        }
+        edge = int.MinValue;
+        foreach (var s in mine.Where(s => Away(s) > 0).OrderBy(s => s.X))
+        {
+            Put(s.Key, Math.Max(s.X, edge), 1);
+            if (placed.TryGetValue(s.Key, out var p)) edge = p.R;
+        }
 
         // Par défaut : logo, micro, sortie et lecteur juste à gauche des icônes du centre, batteries juste à gauche de la zone de notification.
         int center = tb.Left + tb.Width / 2;
@@ -303,20 +345,11 @@ sealed class TaskbarBar : IDisposable
         return Fit(desired, st.StripWidth, tb.Left, tb.Right, blocked);
     }
 
-    /// <summary>Lâché à cette place : il la garde, les autres ne bougent pas (elle était libre).</summary>
+    /// <summary>Lâché à cette place (elle était libre) : c'est sa place choisie ; les autres gardent la leur.</summary>
     public void DropAt(TaskbarStrip st, int left)
     {
-        lastMoved = st.Key;
         app.Settings.TaskbarX[SaveKey(st.Key)] = left;
-        Dropped();
-    }
-
-    /// <summary>Lâché : enregistre la place réelle de chaque bouton déjà déplacé à la main (sinon deux d'entre eux pourraient vouloir la même place au prochain démarrage).</summary>
-    void Dropped()
-    {
         Layout();
-        var saved = app.Settings.TaskbarX;
-        foreach (var (k, p) in placed) if (saved.ContainsKey(SaveKey(k))) saved[SaveKey(k)] = p.L;
         app.Settings.Save();
     }
 
@@ -335,12 +368,12 @@ sealed class TaskbarBar : IDisposable
     /// Lit où sont les boutons de Windows sur la barre (Démarrer, recherche, applis, zone de notification, heure)
     /// avec UI Automation. Seulement au démarrage et quand une appli s'ouvre ou se ferme : rien ne tourne entre-temps.
     /// </summary>
-    public void ReadZones()
+    public bool ReadZones()
     {
         var res = new List<(int L, int R)>();
         var h = Handle();
         var tb = Rect();
-        if (h == IntPtr.Zero) { windowsZones = res; return; }
+        if (h == IntPtr.Zero) { bool had = windowsZones.Count > 0; windowsZones = res; return had; }
         try
         {
             var all = AutomationElement.FromHandle(h).FindAll(TreeScope.Descendants, Condition.TrueCondition);
@@ -354,8 +387,11 @@ sealed class TaskbarBar : IDisposable
             }
         }
         catch { }
-        windowsZones = Merge(res);
+        var merged = Merge(res);
+        bool changed = !merged.SequenceEqual(windowsZones);
+        windowsZones = merged;
         Memory.TrimSoon(); // UI Automation charge des bibliothèques : on rend la mémoire ensuite
+        return changed;
     }
 
     static List<(int L, int R)> Merge(List<(int L, int R)> zones)
@@ -373,7 +409,8 @@ sealed class TaskbarBar : IDisposable
     /// Position la plus proche de <paramref name="x"/> où un bouton de largeur <paramref name="w"/> tient
     /// entre <paramref name="min"/> et <paramref name="max"/> sans toucher aucune zone bloquée.
     /// </summary>
-    public static int Fit(int x, int w, int min, int max, IEnumerable<(int L, int R)> blocked)
+    /// <param name="dir">-1 : seulement à gauche de x (ou sur x), +1 : seulement à droite, 0 : au plus près. Sans place de ce côté : au plus près.</param>
+    public static int Fit(int x, int w, int min, int max, IEnumerable<(int L, int R)> blocked, int dir = 0)
     {
         int best = Math.Clamp(x, min, Math.Max(min, max - w));
         long bestDist = long.MaxValue;
@@ -381,7 +418,7 @@ sealed class TaskbarBar : IDisposable
         foreach (var (l, r) in blocked.OrderBy(b => b.L).Append((max, max)))
         {
             int end = Math.Min(l, max);
-            if (end - start >= w)
+            if (end - start >= w && !(dir < 0 && start > x) && !(dir > 0 && end - w < x))
             {
                 int c = Math.Clamp(x, start, end - w);
                 long dist = Math.Abs((long)c - x);
@@ -389,7 +426,7 @@ sealed class TaskbarBar : IDisposable
             }
             start = Math.Max(start, r);
         }
-        return best;
+        return bestDist == long.MaxValue && dir != 0 ? Fit(x, w, min, max, blocked) : best;
     }
 
     /// <summary>Bord gauche de la zone de notification (la barre secondaire a seulement l'horloge, sans zone de notification).</summary>
@@ -420,7 +457,8 @@ sealed class ShellWatcher : NativeWindow, IDisposable
 
     protected override void WndProc(ref Message m)
     {
-        if (m.Msg == msg && (int)m.WParam is 1 or 2) changed(); // HSHELL_WINDOWCREATED / DESTROYED
+        // Créée, détruite, activée, remplacée, changée d'écran : une appli qui s'ouvre envoie surtout « activée » (pas toujours « créée »).
+        if (m.Msg == msg && ((int)m.WParam & 0x7FFF) is 1 or 2 or 4 or 13 or 16) changed();
         base.WndProc(ref m);
     }
 
@@ -527,6 +565,7 @@ sealed class TaskbarStrip : Form
 
     public void Place(int left)
     {
+        if (dragged) return; // en plein glissement : la souris décide
         parked = false;
         if (!Visible || screenLeft == int.MinValue) { anim.Stop(); (screenLeft, target, alpha, dirty) = (left, left, 255, false); Render(); return; }
         if (dirty) { dirty = false; Render(); }

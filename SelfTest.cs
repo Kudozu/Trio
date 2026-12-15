@@ -19,6 +19,9 @@ static class SelfTest
         Check(TaskbarBar.Fit(185, 30, 0, 500, zones) == 200, "placement poussé à droite de la zone");
         Check(TaskbarBar.Fit(210, 120, 0, 600, zones) == 400, "trou trop étroit : saut après la zone");
         Check(TaskbarBar.Fit(480, 30, 0, 500, zones) == 470, "bord droit de la barre");
+        Check(TaskbarBar.Fit(185, 30, 0, 500, zones, -1) == 70, "poussé vers la gauche seulement");
+        Check(TaskbarBar.Fit(120, 30, 0, 500, zones, 1) == 200, "poussé vers la droite seulement");
+        Check(TaskbarBar.Fit(20, 30, 0, 500, new List<(int L, int R)> { (0, 60) }, -1) == 60, "pas de place à gauche : au plus près");
 
         Check(HidPP.VoltageToPercent(4200) == 100 && HidPP.VoltageToPercent(3400) == 0, "tension bornes");
         Check(HidPP.VoltageToPercent(3811) == 50 && HidPP.VoltageToPercent(3835) is > 50 and < 60, "tension interpolation");
