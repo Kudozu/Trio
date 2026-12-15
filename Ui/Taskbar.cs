@@ -224,6 +224,8 @@ sealed class TaskbarBar : IDisposable
     public bool HasStrips => strips.Values.Any(x => x.StripWidth > 0);
     public bool Shows(string key) => strips.TryGetValue(key, out var st) && st.StripWidth > 0;
 
+    public void StepAll() { foreach (var st in strips.Values) st.Step(); }
+
     public void SetMicLevel(float peak) { if (strips.TryGetValue("mic", out var st)) st.SetLevel(peak); }
 
     public void Apply(Dictionary<string, List<TaskbarStrip.Item>> groups, List<string> batteryKeys)
@@ -534,8 +536,16 @@ sealed class TaskbarStrip : Form
     /// <summary>Plus de place libre : caché (jamais posé sur un bouton de Windows).</summary>
     public void HideStrip() { anim.Stop(); target = int.MinValue; if (Visible) Hide(); }
 
-    void Step()
+    long lastStep;
+
+    /// <summary>Avance l'animation. Appelé par le minuteur, et aussi à chaque mouvement de souris pendant un glissement :
+    /// Windows ne déclenche pas les minuteurs tant que la souris bouge.</summary>
+    public void Step()
     {
+        if (!anim.Enabled) return;
+        long now = Environment.TickCount64;
+        if (now - lastStep < 12 && !(dragged && Math.Abs(target - screenLeft) <= StripWidth)) return; // même vitesse quelle que soit la souris
+        lastStep = now;
         int d = target - screenLeft;
         int step = Math.Abs(d) <= 2 || (dragged && Math.Abs(d) <= StripWidth) ? d : (int)Math.Round(d * 0.4); // tiré : colle à la souris
         screenLeft += step;
@@ -641,6 +651,7 @@ sealed class TaskbarStrip : Form
         {
             dragged = true;
             dragTo(this, downLeft + Cursor.Position.X - downX);
+            bar.StepAll();
             return;
         }
         int h = HitTest(e.Location);
