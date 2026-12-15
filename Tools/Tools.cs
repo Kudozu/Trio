@@ -137,9 +137,10 @@ static class Updater
             string tag = root.GetProperty("tag_name").GetString()!.TrimStart('v', 'V');
             string? url = root.GetProperty("assets").EnumerateArray()
                 .Select(a => a.GetProperty("browser_download_url").GetString()).FirstOrDefault(u => u != null && u.EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
+            if (AppInfo.IsTest) { if (manual) app.Notify("Mises à jour", $"Version de test : pas de mise à jour automatique (dernière publiée : {tag})."); return; }
             if (Version.TryParse(tag, out var v) && v > AppInfo.Version && url != null)
                 app.Notify($"{AppInfo.Name} {tag} est disponible", "Cliquer ici pour l'installer (l'appli redémarre).", () => _ = Install(app, url));
-            else if (manual) app.Notify("Mises à jour", $"{AppInfo.Name} {AppInfo.Version.ToString(3)} est à jour.");
+            else if (manual) app.Notify("Mises à jour", $"{AppInfo.Name} {AppInfo.VersionText} est à jour.");
         }
         catch (Exception ex) { if (manual) app.Notify("Mises à jour", "Vérification impossible : " + ex.Message); }
     }
@@ -258,7 +259,7 @@ sealed class SettingsFlyout : TabbedFlyout
 {
     public SettingsFlyout() : base(Glyphs.Settings, null, "Paramètres", new[] { "Général", "Barre des tâches", "Raccourcis" })
     {
-        Subtitle.Text = $"{AppInfo.Name} {AppInfo.Version.ToString(3)}";
+        Subtitle.Text = $"{AppInfo.Name} {AppInfo.VersionText}";
     }
 
     protected override void BuildTab(int tab, List<Control> rows)
@@ -272,7 +273,7 @@ sealed class SettingsFlyout : TabbedFlyout
             rows.Add(ToggleRow($"Lancer {AppInfo.Name} au démarrage de Windows", null, Startup.Enabled, v => Startup.Enabled = v));
             rows.Add(Section("Mises à jour"));
             rows.Add(ToggleRow("Chercher les nouvelles versions", "Une fois par jour, sur GitHub. Une notification propose de l'installer.", s.CheckUpdates, v => s.CheckUpdates = v));
-            rows.Add(ButtonRow($"Version {AppInfo.Version.ToString(3)}", null, "Vérifier", () => _ = Updater.Check(App, manual: true)));
+            rows.Add(ButtonRow($"Version {AppInfo.VersionText}", AppInfo.IsTest ? "Compilée sur ce PC pour être essayée avant d'être publiée." : null, "Vérifier", () => _ = Updater.Check(App, manual: true)));
             rows.Add(Section("Appli"));
             rows.Add(ButtonRow("Quitter " + AppInfo.Name, "Ferme l'appli et ses boutons de la barre des tâches.", "Quitter", App.Quit));
             return;

@@ -11,7 +11,10 @@
     <AssemblyName>Trio</AssemblyName>
     <RootNamespace>Trio</RootNamespace>
     <Product>Trio</Product>
-    <Version>1.0.3</Version>
+    <Version>1.0.4</Version>
+    <!-- Compilé ici : version de test. Seule la publication (dotnet publish -p:Release=true) donne une version finale. -->
+    <DefineConstants Condition="'$(Release)' != 'true'">$(DefineConstants);TEST_BUILD</DefineConstants>
+    <InformationalVersion Condition="'$(Release)' != 'true'">$(Version)-test</InformationalVersion>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>trio.ico</ApplicationIcon>

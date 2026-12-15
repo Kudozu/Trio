@@ -224,8 +224,6 @@ sealed class TaskbarBar : IDisposable
     public bool HasStrips => strips.Values.Any(x => x.StripWidth > 0);
     public bool Shows(string key) => strips.TryGetValue(key, out var st) && st.StripWidth > 0;
 
-    public void StepAll() { foreach (var st in strips.Values) st.Step(); }
-
     public void SetMicLevel(float peak) { if (strips.TryGetValue("mic", out var st)) st.SetLevel(peak); }
 
     public void Apply(Dictionary<string, List<TaskbarStrip.Item>> groups, List<string> batteryKeys)
@@ -238,7 +236,7 @@ sealed class TaskbarBar : IDisposable
             if (!strips.TryGetValue(key, out var st))
             {
                 if (!present || !groups.ContainsKey(key)) continue;
-                strips[key] = st = new TaskbarStrip(key, this, DragTo, Dropped);
+                strips[key] = st = new TaskbarStrip(key, this);
             }
             int oldW = st.StripWidth;
             st.SetItems(present && groups.TryGetValue(key, out var items) ? items : new());
@@ -296,16 +294,21 @@ sealed class TaskbarBar : IDisposable
         }
     }
 
-    /// <summary>
-    /// Glisser : le bouton suit la souris en glissant ; les autres boutons Trio s'écartent en glissant aussi.
-    /// Sur un bouton de Windows, il reste collé au bord puis glisse de l'autre côté : il ne s'y pose jamais.
-    /// </summary>
-    void DragTo(TaskbarStrip st, int desired)
+    /// <summary>Place libre la plus proche pour ce bouton pendant qu'on le glisse : jamais sur un bouton de Windows ni sur un autre bouton Trio.</summary>
+    public int FitFor(TaskbarStrip st, int desired)
+    {
+        var tb = Rect();
+        var blocked = Blocked(Scale);
+        blocked.AddRange(placed.Where(p => p.Key != st.Key).Select(p => p.Value));
+        return Fit(desired, st.StripWidth, tb.Left, tb.Right, blocked);
+    }
+
+    /// <summary>Lâché à cette place : il la garde, les autres ne bougent pas (elle était libre).</summary>
+    public void DropAt(TaskbarStrip st, int left)
     {
         lastMoved = st.Key;
-        app.Settings.TaskbarX[SaveKey(st.Key)] = desired;
-        Layout();
-        if (placed.TryGetValue(st.Key, out var p)) app.Settings.TaskbarX[SaveKey(st.Key)] = p.L; // la place réellement prise
+        app.Settings.TaskbarX[SaveKey(st.Key)] = left;
+        Dropped();
     }
 
     /// <summary>Lâché : enregistre la place réelle de chaque bouton déjà déplacé à la main (sinon deux d'entre eux pourraient vouloir la même place au prochain démarrage).</summary>
@@ -438,8 +441,6 @@ sealed class TaskbarStrip : Form
     public sealed record Item(string Glyph, Color? Color, string? Text, Action OnClick, string Tip, float Cell = 40, float Px = 14, Image? Image = null, ContextMenuStrip? Menu = null);
 
     public readonly string Key;
-    readonly Action<TaskbarStrip, int> dragTo;
-    readonly Action dropped;
     readonly ToolTip tip = new();
     List<Item> items = new();
     List<Rectangle> rects = new();
@@ -454,9 +455,9 @@ sealed class TaskbarStrip : Form
     readonly TaskbarBar bar;
     float level; // niveau du micro (bouton micro), 0 sinon
 
-    public TaskbarStrip(string key, TaskbarBar bar, Action<TaskbarStrip, int> dragTo, Action dropped)
+    public TaskbarStrip(string key, TaskbarBar bar)
     {
-        (Key, this.bar, this.dragTo, this.dropped) = (key, bar, dragTo, dropped);
+        (Key, this.bar) = (key, bar);
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
@@ -526,6 +527,7 @@ sealed class TaskbarStrip : Form
 
     public void Place(int left)
     {
+        parked = false;
         if (!Visible || screenLeft == int.MinValue) { anim.Stop(); (screenLeft, target, alpha, dirty) = (left, left, 255, false); Render(); return; }
         if (dirty) { dirty = false; Render(); }
         if (left == target) return;
@@ -534,39 +536,25 @@ sealed class TaskbarStrip : Form
     }
 
     /// <summary>Plus de place libre : caché (jamais posé sur un bouton de Windows).</summary>
-    public void HideStrip() { anim.Stop(); target = int.MinValue; if (Visible) Hide(); }
+    public void HideStrip() { anim.Stop(); target = int.MinValue; parked = true; if (Visible) Hide(); }
+    bool parked; // caché faute de place : ne se réaffiche pas tout seul (micro qui bouge, survol…) avant d'avoir une place
 
-    long lastStep;
-
-    /// <summary>Avance l'animation. Appelé par le minuteur, et aussi à chaque mouvement de souris pendant un glissement :
-    /// Windows ne déclenche pas les minuteurs tant que la souris bouge.</summary>
-    public void Step()
+    void Step()
     {
-        if (!anim.Enabled) return;
-        long now = Environment.TickCount64;
-        if (now - lastStep < 12 && !(dragged && Math.Abs(target - screenLeft) <= StripWidth)) return; // même vitesse quelle que soit la souris
-        lastStep = now;
+        if (dragged) { DragStep(); return; }
         int d = target - screenLeft;
-        int step = Math.Abs(d) <= 2 || (dragged && Math.Abs(d) <= StripWidth) ? d : (int)Math.Round(d * 0.4); // tiré : colle à la souris
+        int step = Math.Abs(d) <= 2 ? d : (int)Math.Round(d * 0.4);
         screenLeft += step;
         Blend();
         if (screenLeft == target) anim.Stop();
     }
 
-    /// <summary>Change seulement la position et l'opacité (sans redessiner le contenu).</summary>
-    void Blend()
-    {
-        if (!IsHandleCreated) return;
-        var tb = bar.Rect();
-        var pos = new Native.POINT { X = screenLeft - tb.Left, Y = 0 };
-        var size = new Native.SIZE { W = StripWidth, H = tb.Height };
-        var src = new Native.POINT();
-        var blend = new Native.BLENDFUNCTION { Op = 0, Flags = 0, Alpha = alpha, Format = 1 };
-        Native.UpdateLayeredWindow(Handle, IntPtr.Zero, ref pos, ref size, IntPtr.Zero, ref src, 0, ref blend, 2);
-    }
+    /// <summary>Redessine à la nouvelle place (comme au début : un déplacement « sans redessiner » sans image était refusé en silence par Windows).</summary>
+    void Blend() => Render();
 
     void Render()
     {
+        if (parked) return;
         var tb = bar.Rect();
         var scr = Screen.FromRectangle(tb).Bounds;
         bool bottom = tb.Width > tb.Height && tb.Top > scr.Top + scr.Height / 2; // barre en bas seulement
@@ -649,9 +637,9 @@ sealed class TaskbarStrip : Form
     {
         if (downX >= 0 && Math.Abs(Cursor.Position.X - downX) > 4)
         {
-            dragged = true;
-            dragTo(this, downLeft + Cursor.Position.X - downX);
-            bar.StepAll();
+            if (!dragged) StartDrag();
+            target = bar.FitFor(this, downLeft + Cursor.Position.X - downX);
+            DragStep();
             return;
         }
         int h = HitTest(e.Location);
@@ -665,12 +653,36 @@ sealed class TaskbarStrip : Form
 
     protected override void OnMouseLeave(EventArgs e) { hover = -1; Render(); }
 
+    // Glisser : le bouton lui-même suit la souris en direct, à chaque mouvement (les minuteurs ne tournent pas tant que la souris bouge).
+    // Il saute en glissant les boutons de Windows et les autres boutons Trio, qui eux ne bougent pas : jamais de superposition.
+    void StartDrag() { dragged = true; anim.Stop(); target = screenLeft; }
+
+    void DragStep()
+    {
+        int d = target - screenLeft;
+        if (d == 0) { anim.Stop(); return; }
+        screenLeft += Math.Abs(d) <= StripWidth ? d : (int)Math.Round(d * 0.35);
+        Blend();
+        if (screenLeft != target && !anim.Enabled) anim.Start(); // souris arrêtée : le saut finit tout seul
+    }
+
+    void EndDrag()
+    {
+        dragged = false;
+        anim.Stop();
+        screenLeft = target;
+        Blend();
+        bar.DropAt(this, target);
+    }
+
+    // Souris perdue en plein glissement (Échap, autre fenêtre…) : on pose le bouton là où est la copie.
+    protected override void OnMouseCaptureChanged(EventArgs e) { base.OnMouseCaptureChanged(e); if (dragged && !Capture) { downX = -1; EndDrag(); } }
+
     protected override void OnMouseDown(MouseEventArgs e)
     {
         if (e.Button != MouseButtons.Left) return;
         downX = Cursor.Position.X;
         downLeft = screenLeft;
-        BringToFront(); // les boutons qui s'écartent glissent dessous
         dragged = false;
     }
 
@@ -683,7 +695,7 @@ sealed class TaskbarStrip : Form
         }
         bool click = downX >= 0 && !dragged;
         downX = -1;
-        if (dragged) { dragged = false; dropped(); return; } // lâché : les autres boutons se replacent autour
+        if (dragged) { EndDrag(); return; }
         if (click && HitTest(e.Location) is int i and >= 0) items[i].OnClick();
     }
 
@@ -693,3 +705,4 @@ sealed class TaskbarStrip : Form
         base.Dispose(disposing);
     }
 }
+

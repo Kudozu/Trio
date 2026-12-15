@@ -16,6 +16,13 @@ static class AppInfo
     /// <summary>Couleur de la marque (milieu du dégradé du logo), lisible en clair comme en sombre.</summary>
     public static readonly Color Brand = Color.FromArgb(108, 92, 240);
     public static readonly Version Version = typeof(AppInfo).Assembly.GetName().Version ?? new(1, 0);
+#if TEST_BUILD
+    /// <summary>Version de test (compilée sur ce PC, pas encore publiée) : la mise à jour automatique ne la remplace pas.</summary>
+    public static readonly bool IsTest = true;
+#else
+    public static readonly bool IsTest = false;
+#endif
+    public static string VersionText => Version.ToString(3) + (IsTest ? " (version de test)" : "");
     /// <summary>Dépôt GitHub (« propriétaire/nom ») où chercher les nouvelles versions ; vide : pas encore publié.</summary>
     public const string Repo = "Kudozu/Trio";
 

@@ -13,6 +13,7 @@ Télécharger `Trio.exe` dans les *Releases*. Il faut le [.NET 10 Desktop Runtim
 
 ## Compiler
 ```
-dotnet build -c Release
+dotnet build -c Release          # version de test (marquée « version de test », pas de mise à jour automatique)
+dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:Release=true -o publish   # version à publier
 ```
 `Trio.exe --selftest` lance les tests intégrés.
