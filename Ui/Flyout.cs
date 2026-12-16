@@ -134,8 +134,12 @@ abstract class Flyout : Form
         int m = S(12);
         int x = wa.Right - Width - m, y = wa.Bottom - Height - m;
         // Ouvert depuis la barre des tâches (bouton Trio ou icône) : centré au-dessus du clic.
+        // La barre masquée automatiquement ne réduit pas la zone de travail : on regarde donc la barre sous la souris.
         var cur = Cursor.Position;
-        if (cur.Y >= wa.Bottom) x = Math.Clamp(cur.X - Width / 2, wa.Left + m, wa.Right - Width - m);
+        var bar = Taskbars.All().Select(h => Native.GetWindowRect(h, out var r) ? r.ToRect() : Rectangle.Empty)
+            .FirstOrDefault(r => r.Contains(cur) && r.Width > r.Height);
+        if (!bar.IsEmpty && bar.Top > b.Top + b.Height / 2) y = Math.Min(y, bar.Top - Height - m);
+        if (cur.Y >= wa.Bottom || !bar.IsEmpty) x = Math.Clamp(cur.X - Width / 2, wa.Left + m, wa.Right - Width - m);
         if (wa.Top > b.Top) y = wa.Top + m;
         else if (wa.Left > b.Left) x = wa.Left + m;
         Location = new Point(x, Math.Max(wa.Top + m, y));

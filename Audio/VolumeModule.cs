@@ -35,6 +35,7 @@ sealed class VolumeModule : IDisposable
     readonly TrayApp app;
     public readonly TrayIcon Icon = new();
     public readonly MediaService Media;
+    public readonly BrowserTabs Tabs;
     public MMDevice? Device { get; private set; }
     AudioSessionManager? sessions;
     public List<AppGroup> Groups { get; private set; } = new();
@@ -47,6 +48,7 @@ sealed class VolumeModule : IDisposable
         this.app = app;
         events = new SessionEvents(this);
         Media = new MediaService(app.Ui);
+        Tabs = new BrowserTabs(app.Ui);
         Icon.Notify.MouseClick += (_, e) =>
         {
             if (e.Button == MouseButtons.Left) Flyout.Toggle();
@@ -209,6 +211,7 @@ sealed class VolumeModule : IDisposable
         DisposeGroups();
         Device?.Dispose();
         Icon.Dispose();
+        Tabs.Dispose();
     }
 
     sealed class SessionEvents : IAudioSessionEventsHandler

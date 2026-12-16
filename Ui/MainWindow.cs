@@ -102,6 +102,11 @@ sealed class MainWindow : Form
     protected override void OnDpiChanged(DpiChangedEventArgs e)
     {
         base.OnDpiChanged(e);
+        var old = Size; // avant que la taille minimale (nouveau DPI) ne la change
+        // Même taille à l'œil sur chaque écran : plus de pixels sur un écran plus dense (Windows propose la place).
+        MinimumSize = new Size(S(720), S(560));
+        float k = (float)e.DeviceDpiNew / e.DeviceDpiOld; // WinForms ne la change pas seul (AutoScaleMode.None)
+        Bounds = new Rectangle(e.SuggestedRectangle.Location, new Size((int)(old.Width * k), (int)(old.Height * k)));
         PerformLayout();
         Select(current);
     }

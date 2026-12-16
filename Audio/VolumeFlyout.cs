@@ -18,8 +18,10 @@ sealed class VolumeFlyout : TabbedFlyout
         this.m = m;
         m.MasterChanged += () => { master?.Sync(); UpdateSubtitle(); };
         m.GroupsChanged += () => { if (Visible && Tab == 1) Rebuild(); };
+        app.Audio.DefaultChanged += _ => { if (Visible && Tab == 1) Rebuild(); }; // l'étoile « Par défaut » suit la sortie choisie
         m.VolumesChanged += () => { foreach (var r in rows) r.Sync(); };
         m.Media.Changed += () => { UpdateSubtitle(); if (Visible && Tab == 0) Rebuild(); };
+        m.Tabs.Changed += () => { if (Visible && Tab != 1) Rebuild(); };
         meters.Tick += (_, _) =>
         {
             master?.UpdatePeak();
@@ -71,16 +73,23 @@ sealed class VolumeFlyout : TabbedFlyout
                 }
                 LyricsRows(list);
             }
+            TabRows(list);
             return;
         }
 
         if (tab == 1)
         {
+            // Comme le micro : toutes les sorties, celle par défaut marquée, les autres à un clic.
             list.Add(Section("Sortie audio"));
-            var device = TextButton(m.Device?.FriendlyName ?? "Aucune sortie audio", () => { }, Glyphs.Speaker);
-            device.Click += (_, _) => DeviceMenu().Show(device, new Point(0, device.Height));
-            device.Height = S(40);
-            list.Add(device);
+            var current = m.Device?.ID;
+            foreach (var d in App.Audio.List(DataFlow.Render))
+            {
+                string id = d.ID, name = d.FriendlyName;
+                d.Dispose();
+                list.Add(id == current
+                    ? Row(name, null, new TextLabel("★ Par défaut") { Px = 13, Bold = true, Color = Theme.Ok, AlignRight = true, Size = new Size(S(110), S(30)) })
+                    : ButtonRow(name, null, "Utiliser", () => PolicyConfig.SetDefault(id)));
+            }
             list.Add(master = new MasterCard(m) { Height = S(64) });
             list.Add(Section(m.Groups.Count == 0 ? "Aucune application n'émet de son" : "Volume de chaque application"));
             foreach (var g in m.Groups)
@@ -92,6 +101,8 @@ sealed class VolumeFlyout : TabbedFlyout
             return;
         }
 
+        list.Add(Section("Firefox"));
+        list.Add(ExtensionRow());
         list.Add(Section("Mélangeur"));
         list.Add(ToggleRow("Afficher les sons système", null, s.ShowSystemSounds, v => { s.ShowSystemSounds = v; m.ScheduleReload(); }));
         list.Add(ButtonRow("Mélangeur de volume Windows", null, "Ouvrir", () => Process.Start(new ProcessStartInfo("ms-settings:apps-volume") { UseShellExecute = true })));
@@ -141,19 +152,6 @@ sealed class VolumeFlyout : TabbedFlyout
         catch { }
         (lyricsFor, lyrics, lyricsLoading) = (song, found, false);
         if (Visible && Tab == 0) Rebuild();
-    }
-
-    ContextMenuStrip DeviceMenu()
-    {
-        var menu = Menus.Create();
-        var current = m.Device?.ID;
-        foreach (var d in App.Audio.List(DataFlow.Render))
-        {
-            var id = d.ID;
-            menu.Items.Add(Menus.Item(d.FriendlyName, () => PolicyConfig.SetDefault(id), id == current));
-            d.Dispose();
-        }
-        return menu;
     }
 
     /// <summary>Grande carte du lecteur : pochette, appli, titre, progression, commandes.</summary>
@@ -219,6 +217,53 @@ sealed class VolumeFlyout : TabbedFlyout
         }
 
         static string Fmt(TimeSpan t) => t.TotalHours >= 1 ? t.ToString(@"h\:mm\:ss") : t.ToString(@"m\:ss");
+    }
+
+    /// <summary>Chaque onglet de Firefox qui joue du son (avec l'extension), sinon la proposition de l'installer.</summary>
+    void TabRows(List<Control> list)
+    {
+        var t = m.Tabs;
+        if (!t.Connected) { list.Add(ExtensionRow()); return; }
+        list.Add(Section("Onglets de Firefox"));
+        if (t.Tabs.Count == 0) list.Add(Row("Aucun onglet ne joue de son", null));
+        foreach (var tab in t.Tabs) list.Add(new TabRow(t, tab) { Height = S(64) });
+    }
+
+    /// <summary>Installer l'extension Firefox (aussi proposé dans l'onglet Réglages).</summary>
+    RowCard ExtensionRow() => m.Tabs.Connected
+        ? Row("Extension Firefox", "Connectée : chaque onglet qui fait du son apparaît dans l'onglet Lecteur.")
+        : ButtonRow("Contrôler chaque onglet de Firefox", "Extension Firefox : pause et volume de chaque onglet.", "Installer", BrowserTabs.Install);
+
+    /// <summary>Un onglet : titre (clic : l'afficher), lecture / pause, volume de l'onglet.</summary>
+    sealed class TabRow : Card
+    {
+        readonly ImageBox icon = new() { Glyph = Glyphs.Music };
+        readonly TextLabel name = new() { Px = 13, Bold = true, Cursor = Cursors.Hand };
+        readonly Slider slider = new();
+        readonly GlyphButton play = new(Glyphs.PlaySolid);
+        readonly TextLabel value = new() { AlignRight = true, Px = 13 };
+
+        public TabRow(BrowserTabs tabs, BrowserTabs.Tab t)
+        {
+            foreach (var c in new Control[] { icon, name, slider, play, value }) { c.BackColor = Theme.Card; Controls.Add(c); }
+            name.Text = t.Title;
+            name.Click += (_, _) => tabs.Focus(t.Id);
+            play.Glyph = t.Playing ? Glyphs.PauseSolid : Glyphs.PlaySolid;
+            play.Click += (_, _) => tabs.Toggle(t.Id);
+            int v = (int)Math.Round(t.Volume * 100);
+            slider.Value = v;
+            value.Text = v + " %";
+            slider.ValueChanged += nv => { tabs.SetVolume(t.Id, nv); value.Text = nv + " %"; };
+        }
+
+        protected override void OnLayout(LayoutEventArgs e)
+        {
+            icon.SetBounds(S(14), (Height - S(30)) / 2, S(30), S(30));
+            name.SetBounds(S(56), S(8), Width - S(56) - S(110), S(20));
+            slider.SetBounds(S(52), S(28), Width - S(52) - S(110), S(26));
+            value.SetBounds(Width - S(104), 0, S(50), Height);
+            play.SetBounds(Width - S(48), (Height - S(36)) / 2, S(36), S(36));
+        }
     }
 
     /// <summary>Volume général.</summary>

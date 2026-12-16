@@ -220,13 +220,14 @@ sealed class BatteryModule : IDisposable
         }
     }
 
-    /// <summary>Appareils affichés sur la barre : ceux épinglés (dans l'ordre), sinon le plus faible.</summary>
+    /// <summary>Appareils affichés sur la barre : ceux épinglés (dans l'ordre), sinon le plus faible (tant qu'on n'a rien épinglé soi-même).</summary>
     public List<BtDevice> TrayDevices
     {
         get
         {
             var pinned = app.Settings.BatteryPinned.Select(id => Devices.FirstOrDefault(d => d.Id == id && d.Percent != null)).OfType<BtDevice>().ToList();
-            return pinned.Count > 0 ? pinned : Devices.Where(d => d.Percent != null).MinBy(d => d.Percent) is { } low ? new() { low } : new();
+            if (pinned.Count > 0 || !app.Settings.BatteryAuto) return pinned; // tout désépinglé à la main : rien sur la barre
+            return Devices.Where(d => d.Percent != null).MinBy(d => d.Percent) is { } low ? new() { low } : new();
         }
     }
 

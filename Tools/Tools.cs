@@ -163,6 +163,16 @@ static class Updater
 }
 
 /// <summary>Raccourcis globaux des outils : sortie audio suivante, profils 1 à 3.</summary>
+/// <summary>Capture d'écran : l'outil de Windows (zone, fenêtre ou écran entier ; copiée, avec une notification pour l'enregistrer).</summary>
+static class Screenshot
+{
+    public static void Take()
+    {
+        try { Process.Start(new ProcessStartInfo("ms-screenclip:") { UseShellExecute = true }); }
+        catch { } // outil de capture désinstallé : rien à faire
+    }
+}
+
 static class ToolHotkeys
 {
     static readonly HashSet<Keys> held = new();
@@ -174,6 +184,7 @@ static class ToolHotkeys
         var s = app.Settings;
         bool Hit(int hk) => (hk & (int)Keys.KeyCode) != 0 && (Keys)(hk & (int)Keys.KeyCode) == vk && (Keys)(hk & (int)Keys.Modifiers) == mods;
         if (Hit(s.OutputHotkey)) { app.Ui.Post(_ => app.Volume.NextOutput(), null); return mods != Keys.None; }
+        if (Hit(s.CaptureHotkey)) { app.Ui.Post(_ => Screenshot.Take(), null); return mods != Keys.None; }
         for (int i = 0; i < s.ProfileHotkeys.Count && i < s.Profiles.Count; i++)
         {
             if (!Hit(s.ProfileHotkeys[i])) continue;
@@ -271,6 +282,10 @@ sealed class SettingsFlyout : TabbedFlyout
             rows.Add(ChoiceRow("Thème", null, new[] { "Suivre Windows", "Clair", "Sombre" }, s.ThemeMode, v => { s.ThemeMode = v; BeginInvoke(() => Theme.SetMode(v)); }));
             rows.Add(Section("Démarrage"));
             rows.Add(ToggleRow($"Lancer {AppInfo.Name} au démarrage de Windows", null, Startup.Enabled, v => Startup.Enabled = v));
+            rows.Add(Section("Firefox"));
+            rows.Add(App.Volume.Tabs.Connected
+                ? Row("Extension Firefox", "Connectée : pause et volume de chaque onglet dans le panneau Volume.")
+                : ButtonRow("Contrôler chaque onglet de Firefox", "Extension Firefox : pause et volume de chaque onglet.", "Installer", BrowserTabs.Install));
             rows.Add(Section("Mises à jour"));
             rows.Add(ToggleRow("Chercher les nouvelles versions", "Une fois par jour, sur GitHub. Une notification propose de l'installer.", s.CheckUpdates, v => s.CheckUpdates = v));
             rows.Add(ButtonRow($"Version {AppInfo.VersionText}", AppInfo.IsTest ? "Compilée sur ce PC pour être essayée avant d'être publiée." : null, "Vérifier", () => _ = Updater.Check(App, manual: true)));
@@ -284,7 +299,8 @@ sealed class SettingsFlyout : TabbedFlyout
             rows.Add(ScreenRow("Logo " + AppInfo.Name, "Ouvre l'appli.", "trio"));
             rows.Add(ScreenRow("Micro", "Couper / réactiver.", "mic"));
             rows.Add(ScreenRow("Dictée", "Dictée continue de Windows.", "dictate"));
-            rows.Add(ScreenRow("Sortie audio", "Casque ↔ enceintes en un clic.", "output"));
+            rows.Add(ScreenRow("Capture d'écran", "Zone, fenêtre ou écran entier.", "capture"));
+            rows.Add(ScreenRow("Sortie audio", "Choisir la sortie et le volume de chaque appli.", "output"));
             rows.Add(ScreenRow("Lecteur", "Musique ou vidéo en cours.", "player"));
             rows.Add(ScreenRow("Batteries", "Appareils épinglés (sinon le plus faible).", "battery"));
             int bars = Taskbars.All(refresh: true).Count, screens = Screen.AllScreens.Length;
@@ -301,6 +317,7 @@ sealed class SettingsFlyout : TabbedFlyout
         rows.Add(ChoiceRow("Mode du raccourci micro", null, new[] { "Couper / réactiver", "Appuyer pour parler", "Appuyer pour couper" }, s.MicMode, v => { s.MicMode = v; if (v == 1) App.Mic.SetMute(true, false); }));
         rows.Add(HotkeyRow("Dictée continue", null, s.DictationHotkey, v => s.DictationHotkey = v));
         rows.Add(HotkeyRow("Sortie audio suivante", "Casque ↔ enceintes.", s.OutputHotkey, v => s.OutputHotkey = v));
+        rows.Add(HotkeyRow("Capture d'écran", "Choisir une zone, une fenêtre ou tout l'écran.", s.CaptureHotkey, v => { s.CaptureHotkey = v; App.Taskbar.Refresh(); }));
         for (int i = 0; i < s.Profiles.Count && i < s.ProfileHotkeys.Count; i++)
         {
             int k = i;

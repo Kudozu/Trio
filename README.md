@@ -3,9 +3,9 @@
 Petite appli Windows (C# / .NET 10) qui regroupe sur la barre des tâches :
 
 - **Batteries** des appareils Bluetooth et Logitech (Lightspeed, HID++), autonomie estimée, alertes ;
-- **Son** : volume par appli, lecteur (musique/vidéo en cours), sortie audio en un clic, paroles ;
+- **Son** : volume par appli, lecteur (musique/vidéo en cours), sortie audio, paroles ; avec l'extension Firefox (dossier `firefox/`), pause et volume de chaque onglet ;
 - **Micro** : couper/réactiver, appuyer pour parler, volume du micro par appli, dictée continue de Windows ;
-- **Outils** : profils audio (Jeu, Appel, Musique), Ne pas déranger, luminosité des écrans ;
+- **Outils** : profils audio (Jeu, Appel, Musique), Ne pas déranger, luminosité des écrans, capture d'écran ;
 - boutons sur l'écran de son choix (multi-écrans), raccourcis clavier globaux.
 
 ## Installer

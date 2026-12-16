@@ -9,7 +9,7 @@ static class Glyphs
     public const string Volume0 = "", Volume1 = "", Volume2 = "", Volume3 = "", Mute = "";
     public const string Mic = "", MicOff = "";
     public const string Play = "", Pause = "", Next = "", Prev = "";
-    public const string PlaySolid = "\uF5B0", PauseSolid = "\uF8AE", Dictate = "\uE77F"; // lecture/pause pleins, presse-papiers
+    public const string PlaySolid = "\uF5B0", PauseSolid = "\uF8AE", Dictate = "\uE77F", Capture = "\uE722"; // lecture/pause pleins, presse-papiers, appareil photo
     public const string Settings = "", Refresh = "", More = "", Chevron = "", Close = "";
     public const string Bluetooth = "", Headphones = "", Mouse = "", Keyboard = "",
         Gamepad = "", Phone = "", Speaker = "", Device = "", Pin = "", Pinned = "";

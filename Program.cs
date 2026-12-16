@@ -24,6 +24,12 @@ static class Program
         using var showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, AppInfo.Id + ".ShowWindow");
         if (!first) { if (snap < 0) showSignal.Set(); return; }
         ApplicationConfiguration.Initialize();
+        // Une erreur imprévue dans un clic ou un minuteur est notée dans errors.log au lieu de fermer l'appli.
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, e) =>
+        {
+            try { File.AppendAllText(Path.Combine(AppSettings.DataDir, "errors.log"), $"{DateTime.Now:s} {AppInfo.VersionText}\n{e.Exception}\n\n"); } catch { }
+        };
         var app = new TrayApp();
         if (snap >= 0 && snap + 1 < args.Length) _ = Snapshot(app, args[snap + 1]);
         else

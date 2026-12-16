@@ -13,7 +13,7 @@ namespace Trio;
 /// </summary>
 sealed class TaskbarWidgets : IDisposable
 {
-    public static readonly string[] MediaKeys = { "trio", "mic", "dictate", "output", "player" };
+    public static readonly string[] MediaKeys = { "trio", "mic", "dictate", "capture", "output", "player" };
     static readonly Bitmap logo = AppInfo.LogoBitmap(64); // bouton de l'appli (redimensionné au dessin)
 
     readonly TrayApp app;
@@ -34,14 +34,32 @@ sealed class TaskbarWidgets : IDisposable
         Theme.Changed += Refresh;
         SystemEvents.DisplaySettingsChanged += OnDisplay;
         // Une icône apparaît près de l'horloge : les boutons proches se décalent.
-        trayWatch.Tick += (_, _) => { foreach (var b in bars) b.CheckTray(); };
-        // Une appli s'ouvre ou se ferme : les icônes du centre changent de largeur.
-        // Windows anime l'élargissement des icônes du centre : on relit leurs places pendant et après l'animation.
-        shell = new ShellWatcher(() =>
+        // La barre masquée réapparaît : Windows n'a replacé ses icônes qu'à ce moment-là, on les relit.
+        // Signal immédiat de Windows quand la barre bouge ; la vérification chaque seconde reste en secours (explorateur relancé).
+        trayWatch.Tick += (_, _) => { foreach (var b in bars) b.CheckTray(); CheckShown(); };
+        moveProc = (_, _, hwnd, obj, _, _, _) =>
         {
-            Debounce.Run("taskbar-zones", 250, RescanZones);
-            Debounce.Run("taskbar-zones-2", 1200, RescanZones);
-            Debounce.Run("taskbar-zones-3", 3000, RescanZones);
+            if (obj != 0) return;
+            if (bars.Any(b => b.Handle() == hwnd)) CheckShown();
+            else if (bars.FirstOrDefault(b => b.Handle() == Native.GetParent(hwnd)) is { } bar) bar.CheckTray(); // zone de notification élargie (nouvelle icône) : tout de suite
+        };
+        Native.GetWindowThreadProcessId(Native.FindWindow("Shell_TrayWnd", null), out uint explorer);
+        if (explorer != 0) moveHook = Native.SetWinEventHook(0x800B, 0x800B, IntPtr.Zero, moveProc, explorer, 0, 0); // EVENT_OBJECT_LOCATIONCHANGE, hors processus
+        // Une fenêtre d'appli s'affiche ou disparaît (n'importe quel programme) : souvent avant que Windows ajoute ou retire son icône.
+        showProc = (_, ev, hwnd, obj, child, _, _) =>
+        {
+            if (obj != 0 || child != 0) return;
+            bool was = TaskbarGuess.Known(hwnd);
+            if (ev is 0x8002 or 0x8018) { if (TaskbarGuess.Eligible(hwnd)) { TaskbarGuess.Announce(hwnd, true); if (!was) Burst(full: true); } }
+            else if (was) Burst(full: true); // cachée un instant (démarrage, appli du Store) : on relit, sans la retirer — seule une vraie fermeture la retire
+        };
+        showHook = Native.SetWinEventHook(0x8002, 0x8003, IntPtr.Zero, showProc, 0, 0, 2); // EVENT_OBJECT_SHOW / HIDE, hors processus, sauf les nôtres
+        cloakHook = Native.SetWinEventHook(0x8017, 0x8018, IntPtr.Zero, showProc, 0, 0, 2); // CLOAKED / UNCLOAKED (applis du Store)
+        // Une appli s'ouvre ou se ferme : les icônes du centre changent de largeur, Windows anime le changement.
+        shell = new ShellWatcher((code, hwnd) =>
+        {
+            if (code is 1 or 2) TaskbarGuess.Announce(hwnd, created: code == 1); // fenêtre qui aura (ou n'aura plus) d'icône : prévue avant l'animation
+            Burst(full: code != 4); // simple activation (clic, Alt+Tab) : rafale courte
         });
         // shortcut: filet de sécurité (icône ajoutée sans nouvelle fenêtre…), relu toutes les 15 s (~20 ms) ; à remplacer si Windows signale un jour ces changements
         zoneWatch.Tick += (_, _) => RescanZones();
@@ -51,26 +69,72 @@ sealed class TaskbarWidgets : IDisposable
             try { peak = app.Mic.Device?.AudioMeterInformation.MasterPeakValue ?? 0; } catch { }
             foreach (var b in bars) b.SetMicLevel(peak);
         };
-        foreach (var b in bars) b.ReadZones();
         Refresh();
+        ReadAll();
     }
 
     /// <summary>Relit les places des icônes de Windows ; replace nos boutons seulement si elles ont changé.</summary>
-    void RescanZones()
+    async void RescanZones()
     {
-        if (EnsureBars()) { foreach (var b in bars) b.ReadZones(); Refresh(); return; } // barre ajoutée ou retirée
-        foreach (var b in bars) if (b.HasStrips && b.ReadZones()) b.Layout();
+        if (EnsureBars()) { ReadAll(); return; } // barre ajoutée ou retirée
+        foreach (var b in bars.ToList()) if (b.HasStrips && await b.ReadZones() && bars.Contains(b)) b.Layout();
     }
 
-    /// <summary>Bouton micro : panneau pour couper le micro partout ou appli par appli (reclic : le ferme).</summary>
-    void OpenMicPanel()
+    readonly Native.WinEventProc moveProc;
+    readonly IntPtr moveHook, showHook, cloakHook;
+    readonly Native.WinEventProc showProc;
+
+    /// <summary>Barre masquée qui réapparaît : relit tout de suite, puis une fois l'animation de Windows finie.</summary>
+    void CheckShown()
     {
-        var f = app.Mic.Flyout;
+        bool any = false;
+        foreach (var b in bars) any |= b.JustShown();
+        if (any) Burst(full: true);
+    }
+
+    DateTime burstMin, burstEnd, burstSignal;
+    bool bursting;
+
+    /// <summary>
+    /// Relit les icônes de Windows en continu (~20 ms par lecture, hors du fil de l'interface) pendant leur animation,
+    /// et replace nos boutons tout de suite à chaque changement : ils suivent les icônes comme s'ils faisaient partie de la barre.
+    /// S'arrête quand plus rien ne bouge (au moins 0,7 s, au plus 2 s après le dernier signal).
+    /// </summary>
+    async void Burst(bool full)
+    {
+        var now = DateTime.UtcNow;
+        burstSignal = now;
+        var min = now.AddMilliseconds(full ? 700 : 250);
+        if (min > burstMin) burstMin = min;
+        if (now.AddSeconds(2) > burstEnd) burstEnd = now.AddSeconds(2);
+        if (bursting) return; // déjà en cours : on la prolonge seulement
+        bursting = true;
+        try
+        {
+            if (EnsureBars()) Refresh();
+            int still = 0;
+            while (DateTime.UtcNow < burstEnd && (DateTime.UtcNow < burstMin || still < 4))
+            {
+                bool changed = false;
+                foreach (var b in bars.ToList())
+                    if (b.HasStrips && await b.ReadZones(burstSignal.AddMilliseconds(1500)) && bars.Contains(b)) { b.Layout(animate: true); changed = true; } // glisse en douceur, comme les icônes de Windows
+                still = changed || bars.Any(b => b.Moving) ? 0 : still + 1; // attendre que les icônes s'arrêtent : la place finale vient après
+                await Task.Delay(bars.Any(b => b.Shown()) ? 15 : 40); // barre cachée : rien à suivre de près
+            }
+        }
+        finally { bursting = false; }
+    }
+
+    async void ReadAll() { foreach (var b in bars.ToList()) await b.ReadZones(); Refresh(); }
+
+    /// <summary>Bouton micro ou sortie audio : ouvre son panneau au-dessus du bouton (reclic : le ferme).</summary>
+    static void OpenPanel(TabbedFlyout f, int tab)
+    {
         if (f.Visible && f.Host == null) { f.Hide(); return; }
-        f.ShowTab(0);
+        f.ShowTab(tab);
     }
 
-    void OnDisplay(object? s, EventArgs e) => app.Ui.Post(_ => { EnsureBars(); foreach (var b in bars) b.ReadZones(); Refresh(); }, null);
+    void OnDisplay(object? s, EventArgs e) => app.Ui.Post(_ => { EnsureBars(); ReadAll(); }, null);
 
     /// <summary>Une <see cref="TaskbarBar"/> par barre des tâches présente ; vrai si leur nombre a changé.</summary>
     bool EnsureBars()
@@ -104,14 +168,15 @@ sealed class TaskbarWidgets : IDisposable
         var dim = Theme.TaskbarDark ? Color.FromArgb(150, 150, 150) : Color.FromArgb(110, 110, 110);
         var micMenu = app.Mic.Icon.Notify.ContextMenuStrip;
         var volMenu = app.Volume.Icon.Notify.ContextMenuStrip;
-        groups["mic"] = new() { new(muted ? Glyphs.MicOff : Glyphs.Mic, muted ? Theme.Danger : Theme.Ok, null, OpenMicPanel,
+        groups["mic"] = new() { new(muted ? Glyphs.MicOff : Glyphs.Mic, muted ? Theme.Danger : Theme.Ok, null, () => OpenPanel(app.Mic.Flyout, 0),
             (muted ? "Micro coupé" : "Micro actif") + " — cliquer pour couper le micro de chaque appli", Menu: micMenu) };
         groups["dictate"] = new() { new(Glyphs.Dictate, app.Mic.Dictating ? AppInfo.Brand : null, null, app.Mic.ToggleDictation,
             app.Mic.Dictating ? "Dictée continue active : cliquez dans un champ de texte pour y écrire en parlant. Cliquer ici pour arrêter."
                               : "Dictée continue : cliquer, puis cliquer dans les champs de texte où écrire en parlant", Menu: micMenu) };
+        groups["capture"] = new() { new(Glyphs.Capture, null, null, Screenshot.Take, $"Capture d'écran : choisir une zone, une fenêtre ou tout l'écran\n{KeyboardHook.Format(s.CaptureHotkey)}") };
         var dev = app.Volume.Device?.FriendlyName ?? "Aucune sortie audio";
-        groups["output"] = new() { new(VolumeModule.OutputGlyph(dev), null, null, app.Volume.NextOutput,
-            $"Sortie : {dev}\nCliquer pour passer à la sortie suivante, clic droit pour choisir", Menu: app.Volume.OutputMenu) };
+        groups["output"] = new() { new(VolumeModule.OutputGlyph(dev), null, null, () => OpenPanel(app.Volume.Flyout, 1),
+            $"Sortie : {dev}\nCliquer pour choisir la sortie et le volume de chaque appli", Menu: app.Volume.OutputMenu) };
         var md = app.Volume.Media;
         if (md.HasSession)
         {
@@ -160,6 +225,7 @@ sealed class TaskbarWidgets : IDisposable
     public void ResetPositions()
     {
         app.Settings.TaskbarX.Clear();
+        app.Settings.TaskbarGlue.Clear();
         app.Settings.Save();
         foreach (var b in bars) b.Layout();
     }
@@ -167,6 +233,7 @@ sealed class TaskbarWidgets : IDisposable
     public void Dispose()
     {
         SystemEvents.DisplaySettingsChanged -= OnDisplay;
+        foreach (var hook in new[] { moveHook, showHook, cloakHook }) if (hook != IntPtr.Zero) Native.UnhookWinEvent(hook);
         trayWatch.Dispose();
         zoneWatch.Dispose();
         micMeter.Dispose();
@@ -267,15 +334,28 @@ sealed class TaskbarBar : IDisposable
             if (key.StartsWith("battery:") && oldW > 0 && st.StripWidth > 0 && st.StripWidth != oldW && s.TaskbarX.TryGetValue(SaveKey(key), out int x))
                 s.TaskbarX[SaveKey(key)] = x + oldW - st.StripWidth;
         }
-        trayLeft = TrayLeft();
+        if (trayLeft == 0 || Shown()) trayLeft = TrayLeft(); // barre masquée : on garde la place lue quand elle était visible
         Layout();
     }
 
-    public void CheckTray() { if (!HasStrips) return; int l = TrayLeft(); if (l != trayLeft) { trayLeft = l; Layout(); } }
+    bool shown = true;
+    /// <summary>Vrai une fois quand la barre masquée automatiquement vient de réapparaître.</summary>
+    public bool JustShown()
+    {
+        bool now = Shown();
+        bool r = now && !shown;
+        shown = now;
+        return r;
+    }
+
+    /// <summary>Faux quand la barre est masquée automatiquement : Windows y cache alors ses icônes et décale la zone de notification.</summary>
+    public bool Shown() { var tb = Rect(); return tb.Height > 0 && Screen.FromRectangle(tb).Bounds.Contains(tb); } // entièrement sortie : pendant son glissement, les places lues sont fausses
+
+    public void CheckTray() { if (!HasStrips || !Shown()) return; int l = TrayLeft(); if (l != trayLeft) { trayLeft = l; Layout(); } }
 
 
     /// <summary>Place tous les boutons : d'abord ceux déplacés à la main, puis les autres à leur place par défaut.</summary>
-    public void Layout()
+    public void Layout(bool animate = false)
     {
         var tb = Rect();
         if (tb.IsEmpty) return;
@@ -293,14 +373,20 @@ sealed class TaskbarBar : IDisposable
             if (Overlaps(left, st.StripWidth, windows) || Overlaps(left, st.StripWidth, placed.Values)) { st.HideStrip(); return; }
             blocked.Add((left, left + st.StripWidth));
             placed[key] = (left, left + st.StripWidth);
-            st.Place(left);
+            // S'écarter des icônes de Windows : tout de suite (jamais dessous) ; s'en rapprocher : en glissant, à leur rythme.
+            int mid = tb.Left + tb.Width / 2;
+            bool inward = Math.Abs(left + st.StripWidth / 2 - mid) < Math.Abs(st.Target + st.StripWidth / 2 - mid);
+            st.Place(left, animate && inward);
         }
 
         var visible = strips.Where(p => p.Value.StripWidth > 0).Select(p => p.Key).ToList();
 
         // Boutons placés à la main : une icône de Windows qui s'élargit les pousse juste assez, dans l'ordre, sans qu'aucun saute par-dessus
         // un autre ; ils reviennent à leur place dès qu'elle est libre (la place choisie reste enregistrée).
-        var mine = visible.Where(k => saved.ContainsKey(SaveKey(k))).Select(k => (Key: k, X: saved[SaveKey(k)], W: strips[k].StripWidth)).ToList();
+        // Boutons collés aux icônes de Windows (ou à un bouton collé) : ils suivent le bord, que le groupe grandisse ou rétrécisse.
+        var glued = GluedPlaces(visible.Where(k => saved.ContainsKey(SaveKey(k))), sc);
+        var mine = visible.Where(k => saved.ContainsKey(SaveKey(k)))
+            .Select(k => (Key: k, X: glued.TryGetValue(k, out int gx) ? gx : saved[SaveKey(k)], W: strips[k].StripWidth)).ToList();
         int Away((string Key, int X, int W) s) // -1 : poussé vers la gauche (obstacle le plus proche à droite), +1 : vers la droite
         {
             int mid = s.X + s.W / 2;
@@ -345,11 +431,187 @@ sealed class TaskbarBar : IDisposable
         return Fit(desired, st.StripWidth, tb.Left, tb.Right, blocked);
     }
 
-    /// <summary>Lâché à cette place (elle était libre) : c'est sa place choisie ; les autres gardent la leur.</summary>
+    /// <summary>Bord gauche et droit du groupe d'icônes du centre (avec la marge), s'il est lu.</summary>
+    (int L, int R)? CentreZone(float sc)
+    {
+        var tb = Rect();
+        int c = tb.Left + tb.Width / 2, m = (int)(4 * sc);
+        foreach (var z in windowsZones) if (z.L <= c && c <= z.R) return (z.L - m, z.R + m);
+        return null;
+    }
+
+    int? TrayEdge(float sc) => trayLeft > 0 ? trayLeft - (int)(4 * sc) : null;
+    /// <summary>Bord gauche libre de la barre (après les boutons de Windows qui la commencent, s'il y en a).</summary>
+    int LeftEdge(float sc)
+    {
+        var tb = Rect();
+        int e = tb.Left;
+        foreach (var z in windowsZones.OrderBy(z => z.L)) if (z.L <= e + (int)(4 * sc)) e = Math.Max(e, z.R + (int)(4 * sc));
+        return e;
+    }
+
+    /// <summary>
+    /// Places des boutons collés, d'après le bord actuel (icônes de Windows, zone de notification, bord gauche de la barre).
+    /// Chaque chaîne est tassée contre son bord : si un bouton disparaît, ceux d'après prennent sa place.
+    /// </summary>
+    Dictionary<string, int> GluedPlaces(IEnumerable<string> visible, float sc)
+    {
+        var res = new Dictionary<string, int>();
+        var chains = visible
+            .Select(k => (Key: k, G: app.Settings.TaskbarGlue.TryGetValue(SaveKey(k), out var g) && g.Length >= 3 && int.TryParse(g[2..], out int d) ? (Zone: g[..2], D: d) : default))
+            .Where(x => x.G.Zone != null).GroupBy(x => x.G.Zone);
+        foreach (var chain in chains)
+        {
+            bool right = chain.Key[1] == '+';
+            int? edge = chain.Key[0] switch
+            {
+                't' => right ? null : TrayEdge(sc),
+                'l' => right ? LeftEdge(sc) : null,
+                _ => CentreZone(sc) is { } cz ? (right ? cz.R : cz.L) : null,
+            };
+            if (edge is not int e) continue;
+            bool first = true;
+            foreach (var (key, g) in chain.OrderBy(x => x.G.D))
+            {
+                int w = strips[key].StripWidth;
+                if (first) e += right ? Math.Min(g.D, (int)(6 * sc)) : -Math.Min(g.D, (int)(6 * sc)); // l'écart choisi au bord, s'il est petit
+                first = false;
+                res[key] = right ? e : e - w;
+                e = right ? e + w : e - w;
+            }
+        }
+        return res;
+    }
+
+
+    /// <summary>
+    /// Après un déplacement : les boutons qui touchent un bord des icônes de Windows, ou un bouton qui y touche (de proche en proche),
+    /// sont enregistrés comme collés à ce bord ; les autres gardent seulement leur place.
+    /// </summary>
+    void SaveGlue()
+    {
+        float sc = Scale;
+        var glue = app.Settings.TaskbarGlue;
+        var old = new Dictionary<string, string>(glue);
+        foreach (var k in placed.Keys) glue.Remove(SaveKey(k)); // les absents (masqués, appareil éteint) restent collés
+        int gap = (int)(6 * sc);
+        var done = new HashSet<string>();
+        void Chain(int edge, bool right, char zone)
+        {
+            int e = edge;
+            while (placed.FirstOrDefault(p => !done.Contains(p.Key) && Math.Abs((right ? p.Value.L : p.Value.R) - e) <= gap) is { Key: not null } next)
+            {
+                done.Add(next.Key);
+                int d = right ? next.Value.L - edge : edge - next.Value.R;
+                glue[SaveKey(next.Key)] = $"{zone}{(right ? '+' : '-')}{d}";
+                app.Settings.TaskbarX[SaveKey(next.Key)] = next.Value.L;
+                e = right ? next.Value.R : next.Value.L;
+            }
+        }
+        if (CentreZone(sc) is { } cz) { Chain(cz.L, false, 'c'); Chain(cz.R, true, 'c'); }
+        if (TrayEdge(sc) is int t) Chain(t, false, 't');
+        Chain(LeftEdge(sc), true, 'l'); // bord gauche de la barre
+        KeepAbsentInOrder(glue, old, placed.Keys.Select(SaveKey).ToHashSet());
+    }
+
+    /// <summary>
+    /// Un bouton collé absent garde sa place dans l'ordre de sa chaîne : juste après celui qui le précédait
+    /// (les écarts ne servent qu'à l'ordre, la chaîne est tassée à l'affichage).
+    /// </summary>
+    internal static void KeepAbsentInOrder(Dictionary<string, string> glue, Dictionary<string, string> old, HashSet<string> present)
+    {
+        static (string Zone, int D)? Parse(string g) => g.Length >= 3 && int.TryParse(g[2..], out int d) ? (g[..2], d) : null;
+        foreach (var chain in old.Where(p => Parse(p.Value) != null).GroupBy(p => Parse(p.Value)!.Value.Zone))
+        {
+            int last = -1, bump = 0;
+            foreach (var (key, g) in chain.OrderBy(p => Parse(p.Value)!.Value.D))
+            {
+                if (present.Contains(key))
+                {
+                    // Toujours dans cette chaîne : on le décale d'autant que les absents passés devant lui.
+                    if (glue.TryGetValue(key, out var now) && Parse(now) is { } n && n.Zone == chain.Key)
+                    {
+                        if (bump > 0) glue[key] = $"{n.Zone}{n.D + bump}";
+                        last = n.D + bump;
+                    }
+                    continue;
+                }
+                if (last < 0) bump++; // absent en tête : les présents passent derrière lui
+                glue[key] = $"{chain.Key}{last + 1}";
+                last++;
+            }
+        }
+    }
+
+    Dictionary<string, int>? preview; // places des boutons écartés pour laisser entrer celui qu'on glisse
+
+    /// <summary>
+    /// Pendant le glissement : posé sur un groupe de boutons Trio collés, le bouton s'y insère et les autres s'écartent
+    /// (du côté opposé aux icônes de Windows) ; ailleurs, place libre la plus proche.
+    /// </summary>
+    public int DragTo(TaskbarStrip st, int desired)
+    {
+        var tb = Rect();
+        var ins = Insert(st.Key, desired, st.StripWidth, placed, Blocked(Scale), (int)(6 * Scale), tb.Left, tb.Right);
+        preview = ins;
+        foreach (var (k, p) in placed)
+            if (k != st.Key && strips.TryGetValue(k, out var o)) o.Place(ins != null && ins.TryGetValue(k, out int nl) ? nl : p.L, animate: true);
+        return ins != null ? ins[st.Key] : FitFor(st, desired);
+    }
+
+    /// <summary>
+    /// Nouvelles places si le bouton <paramref name="key"/> (largeur <paramref name="w"/>) est glissé sur un groupe de boutons collés ;
+    /// null s'il n'en touche aucun ou si le groupe ne peut pas s'écarter sans toucher Windows ou un autre bouton.
+    /// </summary>
+    public static Dictionary<string, int>? Insert(string key, int x, int w, IReadOnlyDictionary<string, (int L, int R)> placed,
+        List<(int L, int R)> windows, int gap, int min, int max)
+    {
+        var others = placed.Where(p => p.Key != key).OrderBy(p => p.Value.L).ToList();
+        int hit = others.FindIndex(p => x < p.Value.R && x + w > p.Value.L);
+        if (hit < 0) return null;
+        int a = hit, b = hit; // groupe : boutons qui se touchent (écart ≤ gap)
+        while (a > 0 && others[a].Value.L - others[a - 1].Value.R <= gap) a--;
+        while (b < others.Count - 1 && others[b + 1].Value.L - others[b].Value.R <= gap) b++;
+        var group = others.GetRange(a, b - a + 1);
+        int L = group[0].Value.L, R = group[^1].Value.R;
+        if (placed.TryGetValue(key, out var own) && own.R >= L - gap && own.L <= R + gap) { L = Math.Min(L, own.L); R = Math.Max(R, own.R); } // il venait de ce groupe
+        int total = group.Sum(p => p.Value.R - p.Value.L) + w;
+        // Le groupe garde collé le bord qui touche Windows ; il grandit de l'autre côté.
+        bool rightStuck = windows.Any(z => z.L >= R - gap && z.L - R <= gap) || R >= max - gap;
+        int start = rightStuck ? R - total : L;
+        if (start < min || start + total > max || windows.Any(z => start < z.R && start + total > z.L)) return null;
+        if (others.Except(group).Any(p => start < p.Value.R && start + total > p.Value.L)) return null;
+        // Ordre : le bouton glissé entre là où son milieu passe celui d'un voisin.
+        var order = group.Select(p => (Key: p.Key, W: p.Value.R - p.Value.L, Mid: (p.Value.L + p.Value.R) / 2)).ToList();
+        int at = order.Count(o => o.Mid < x + w / 2);
+        order.Insert(at, (key, w, 0));
+        var res = new Dictionary<string, int>();
+        foreach (var o in order) { res[o.Key] = start; start += o.W; }
+        return res;
+    }
+
+    /// <summary>Lâché : sa place devient sa place choisie ; s'il s'est inséré dans un groupe, les places du groupe aussi.</summary>
     public void DropAt(TaskbarStrip st, int left)
     {
-        app.Settings.TaskbarX[SaveKey(st.Key)] = left;
+        var glue = app.Settings.TaskbarGlue;
+        if (preview != null && preview.TryGetValue(st.Key, out int pl) && pl == left)
+            foreach (var (k, x) in preview) { app.Settings.TaskbarX[SaveKey(k)] = x; glue.Remove(SaveKey(k)); }
+        else { app.Settings.TaskbarX[SaveKey(st.Key)] = left; glue.Remove(SaveKey(st.Key)); }
+        preview = null;
+        Layout(); // places choisies
+        SaveGlue(); // puis qui est collé à quoi
+        app.Settings.Save();
+    }
+
+    bool glueChecked;
+
+    /// <summary>Premier lecture de la barre visible : les boutons déjà collés aux icônes le restent.</summary>
+    void CheckGlueOnce()
+    {
+        if (glueChecked || !HasStrips) return;
+        glueChecked = true;
         Layout();
+        SaveGlue();
         app.Settings.Save();
     }
 
@@ -367,13 +629,95 @@ sealed class TaskbarBar : IDisposable
     /// <summary>
     /// Lit où sont les boutons de Windows sur la barre (Démarrer, recherche, applis, zone de notification, heure)
     /// avec UI Automation. Seulement au démarrage et quand une appli s'ouvre ou se ferme : rien ne tourne entre-temps.
+    /// Lu hors du fil de l'interface : nos boutons sont dans la barre, un appel bloquant ici gelait l'explorateur.
     /// </summary>
-    public bool ReadZones()
+    /// <param name="trustAfter">En rafale (Windows anime ses icônes) : la place finale est prévue tout de suite d'après les applis ouvertes ;
+    /// une lecture ne la remplace que si elle tombe juste, ou si elle est stable (deux fois la même) après ce moment.</param>
+    public async Task<bool> ReadZones(DateTime? trustAfter = null)
     {
-        var res = new List<(int L, int R)>();
         var h = Handle();
         var tb = Rect();
-        if (h == IntPtr.Zero) { bool had = windowsZones.Count > 0; windowsZones = res; return had; }
+        if (h == IntPtr.Zero) { bool had = windowsZones.Count > 0; windowsZones = new(); return had; }
+        if (!Shown() && windowsZones.Count > 0) return Guess() is { } hidden && Use(hidden); // barre masquée : icônes illisibles, on estime
+        var guess = trustAfter != null ? Guess() : null;
+        if (reading) return false;
+        reading = true;
+        (List<(int L, int R)> Zones, int IconW, HashSet<string> Pinned) read;
+        try { read = await Task.Run(() => Collect(h, tb)); }
+        finally { reading = false; }
+        if (!Shown()) return false; // cachée pendant la lecture : places fausses, on garde les dernières
+        bool more = false;
+        if (trustAfter != null)
+        {
+            if (!read.Zones.SequenceEqual(lastRead)) lastChange = DateTime.UtcNow;
+            bool stable = DateTime.UtcNow - lastChange > TimeSpan.FromMilliseconds(120);
+            // lectures toutes les 15 ms : deux pareilles ne veulent pas dire que les icônes sont arrêtées
+            Moving = !stable;
+            lastRead = read.Zones;
+            // Icône prévue en plus : on la garde (Windows peut l'afficher bien après) ; prévue en moins : la lecture stable suffit.
+            more = guess != null && !Merge(read.Zones.Concat(guess).ToList()).SequenceEqual(read.Zones);
+            bool less = guess != null && !more && Merge(windowsZones.Concat(guess).ToList()).SequenceEqual(windowsZones);
+            // En pleine animation, nos boutons ne font que s'écarter (prévision ou lecture, la plus grande) ; ils ne se rapprochent
+            // qu'une fois les icônes immobiles : pas d'aller-retour, donc pas de clignotement.
+            // Fermeture : Windows élargit un instant le groupe avant de le resserrer ; on ne suit pas cet aller-retour.
+            var parts = new List<(int L, int R)>(windowsZones);
+            if (guess != null) parts.AddRange(guess);
+            if (!less) parts.AddRange(read.Zones);
+            var mixed = Merge(parts);
+            // Fermeture : Windows montre d'abord les icônes à leur place finale, immobiles, puis anime le groupe ~0,25 s plus tard.
+            var since = DateTime.UtcNow - trustAfter.Value.AddMilliseconds(-1500); // temps depuis le signal
+            bool done = more ? since > TimeSpan.FromMilliseconds(1500) : !less || since > TimeSpan.FromMilliseconds(650);
+            if (!mixed.SequenceEqual(read.Zones) && !(stable && done))
+                return Use(mixed);
+        }
+        bool changed = Use(read.Zones);
+        if (more) return changed; // l'icône prévue n'est pas encore là : la base de l'estimation reste celle d'avant
+        // Base de l'estimation : ce qu'on vient de lire et les applis ouvertes à cet instant.
+        seenZones = read.Zones;
+        if (read.IconW > 0) { iconW = read.IconW; TaskbarGuess.PinnedNames = read.Pinned; }
+        seenApps = screen == 0 ? TaskbarGuess.Apps() : null; // shortcut: estimation seulement sur la barre principale (les autres montrent d'autres fenêtres selon un réglage)
+        Memory.TrimSoon(); // UI Automation charge des bibliothèques : on rend la mémoire ensuite
+        CheckGlueOnce();
+        return changed;
+    }
+
+
+    /// <summary>Prend ces places pour les icônes de Windows ; vrai si elles ont changé.</summary>
+    bool Use(List<(int L, int R)> zones)
+    {
+        bool changed = !zones.SequenceEqual(windowsZones);
+        windowsZones = zones;
+        return changed;
+    }
+
+    List<(int L, int R)> lastRead = new();
+    DateTime lastChange;
+    /// <summary>Les icônes de Windows bougeaient encore à la dernière lecture.</summary>
+    public bool Moving;
+
+    List<(int L, int R)> seenZones = new();
+    HashSet<string>? seenApps;
+    int iconW;
+
+    /// <summary>Barre masquée : groupe du centre estimé d'après les applis ouvertes ou fermées depuis la dernière lecture.</summary>
+    List<(int L, int R)>? Guess()
+    {
+        if (seenApps == null || iconW <= 0) return null;
+        var tb = Rect();
+        int c = tb.Left + tb.Width / 2;
+        int i = seenZones.FindIndex(z => z.L <= c && c <= z.R);
+        if (i < 0) return null;
+        int d = TaskbarGuess.Delta(seenApps, TaskbarGuess.Apps(), TaskbarGuess.Pinned());
+        return new List<(int L, int R)>(seenZones) { [i] = TaskbarGuess.Grow(seenZones[i], d, iconW, tb.Left) };
+    }
+
+    bool reading;
+
+    static (List<(int L, int R)> Zones, int IconW, HashSet<string> Pinned) Collect(IntPtr h, Rectangle tb)
+    {
+        var res = new List<(int L, int R)>();
+        var icons = new List<int>(); // largeur des boutons d'applis, pour estimer quand la barre est cachée
+        var pins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         try
         {
             var all = AutomationElement.FromHandle(h).FindAll(TreeScope.Descendants, Condition.TrueCondition);
@@ -382,16 +726,20 @@ sealed class TaskbarBar : IDisposable
                 var c = e.Current;
                 var r = c.BoundingRectangle;
                 if (r.IsEmpty || r.Width <= 0 || r.Width > tb.Width / 2.0) continue; // cadres qui couvrent toute la barre
+                double mid = r.Top + r.Height / 2;
+                if (mid < tb.Top || mid > tb.Bottom) continue; // hors de la barre : menu du clic droit, aperçus, fenêtres surgissantes
                 if (c.ClassName.StartsWith("WindowsForms") || c.ClassName is "ReBarWindow32" or "MSTaskSwWClass") continue; // nos boutons ; anciens rectangles périmés
                 res.Add(((int)r.Left, (int)Math.Ceiling(r.Right)));
+                if (c.ClassName == "Taskbar.TaskListButtonAutomationPeer")
+                {
+                    icons.Add((int)Math.Round(r.Width));
+                    if (TaskbarGuess.Button(c.Name) is (var label, true)) pins.Add(label);
+                }
             }
         }
         catch { }
-        var merged = Merge(res);
-        bool changed = !merged.SequenceEqual(windowsZones);
-        windowsZones = merged;
-        Memory.TrimSoon(); // UI Automation charge des bibliothèques : on rend la mémoire ensuite
-        return changed;
+        icons.Sort();
+        return (Merge(res), icons.Count > 0 ? icons[icons.Count / 2] : 0, pins);
     }
 
     static List<(int L, int R)> Merge(List<(int L, int R)> zones)
@@ -444,10 +792,10 @@ sealed class TaskbarBar : IDisposable
 /// <summary>Prévient quand une fenêtre (donc un bouton de la barre) apparaît ou disparaît : crochet du shell, sans scrutation.</summary>
 sealed class ShellWatcher : NativeWindow, IDisposable
 {
-    readonly Action changed;
+    readonly Action<int, IntPtr> changed;
     readonly int msg;
 
-    public ShellWatcher(Action changed)
+    public ShellWatcher(Action<int, IntPtr> changed)
     {
         this.changed = changed;
         CreateHandle(new CreateParams());
@@ -458,7 +806,7 @@ sealed class ShellWatcher : NativeWindow, IDisposable
     protected override void WndProc(ref Message m)
     {
         // Créée, détruite, activée, remplacée, changée d'écran : une appli qui s'ouvre envoie surtout « activée » (pas toujours « créée »).
-        if (m.Msg == msg && ((int)m.WParam & 0x7FFF) is 1 or 2 or 4 or 13 or 16) changed();
+        if (m.Msg == msg && ((int)m.WParam & 0x7FFF) is var code && code is 1 or 2 or 4 or 13 or 16) changed(code, m.LParam);
         base.WndProc(ref m);
     }
 
@@ -563,11 +911,23 @@ sealed class TaskbarStrip : Form
     int target = int.MinValue;
     byte alpha = 255;
 
-    public void Place(int left)
+    /// <summary>Met le bouton à sa place : tout de suite (comme une icône de Windows), ou en glissant quand un autre bouton s'insère.</summary>
+    /// <summary>Place visée (celle où il va, ou où il est).</summary>
+    public int Target => target;
+
+    public void Place(int left, bool animate = false)
     {
         if (dragged) return; // en plein glissement : la souris décide
         parked = false;
         if (!Visible || screenLeft == int.MinValue) { anim.Stop(); (screenLeft, target, alpha, dirty) = (left, left, 255, false); Render(); return; }
+        if (!animate)
+        {
+            anim.Stop();
+            bool moved = screenLeft != left;
+            (screenLeft, target) = (left, left);
+            if (moved || dirty) { dirty = false; Render(); }
+            return;
+        }
         if (dirty) { dirty = false; Render(); }
         if (left == target) return;
         target = left;
@@ -677,7 +1037,7 @@ sealed class TaskbarStrip : Form
         if (downX >= 0 && Math.Abs(Cursor.Position.X - downX) > 4)
         {
             if (!dragged) StartDrag();
-            target = bar.FitFor(this, downLeft + Cursor.Position.X - downX);
+            target = bar.DragTo(this, downLeft + Cursor.Position.X - downX);
             DragStep();
             return;
         }

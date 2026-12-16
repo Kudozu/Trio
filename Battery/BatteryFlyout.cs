@@ -76,7 +76,7 @@ sealed class BatteryFlyout : TabbedFlyout
             DrawDeviceIcon(g, d, tile, app.Settings.BatteryColors, app.Settings.LowBatteryThreshold, Sc);
 
             bool wide = Width > S(560); // assez de place pour le petit graphique
-            int tx = S(72), tw = Width - tx - S(wide ? 250 : 140);
+            int tx = S(72), tw = Width - tx - S(wide ? 276 : 140);
             Theme.DrawLabel(g, d.Name, Theme.TextFont(15, Sc, true), dim, new Rectangle(tx, S(16), tw, S(22)));
             string sub = d.Connected
                 ? (d.Charging ? "En charge · " : "Connecté · ") + d.Via
@@ -86,20 +86,20 @@ sealed class BatteryFlyout : TabbedFlyout
             Theme.DrawLabel(g, sub, Theme.TextFont(12, Sc), Theme.SubText, new Rectangle(tx, S(40), tw, S(20)));
 
             int? pct = d.Connected ? d.Percent : d.LastPercent;
-            if (wide) DrawHistory(g, m.History.Recent(d.Id), new RectangleF(Width - S(236), Height / 2f - S(14), S(96), S(28)));
             var color = !d.Connected ? Theme.SubText : pct is int p ? Theme.BatteryColor(p, app.Settings.LowBatteryThreshold) : Theme.SubText;
+            if (wide) DrawHistory(g, m.History.Recent(d.Id), new RectangleF(Width - S(262), Height / 2f - S(14), S(96), S(28)), color); // un peu à l'écart de la jauge, de sa couleur
             Theme.DrawBattery(g, new RectangleF(Width - S(126), Height / 2f - S(9), S(44), S(18)), pct, color, Sc);
             Theme.DrawLabel(g, pct is int v ? v + "%" : "—", Theme.TextFont(16, Sc, true), color, new Rectangle(Width - S(76), 0, S(60), Height), right: true);
         }
 
         /// <summary>Petit graphique des 48 dernières heures (rien sans au moins deux points).</summary>
-        void DrawHistory(Graphics g, List<BatteryHistory.Sample> pts, RectangleF r)
+        void DrawHistory(Graphics g, List<BatteryHistory.Sample> pts, RectangleF r, Color color)
         {
             if (pts.Count < 2) return;
             long t0 = DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 60 - 48 * 60;
             var line = pts.Select(p => new PointF(r.X + r.Width * Math.Clamp((p.Minute - t0) / (48f * 60), 0, 1), r.Bottom - r.Height * p.Percent / 100f)).ToList();
             line.Add(new PointF(r.Right, line[^1].Y)); // jusqu'à maintenant
-            using var pen = new Pen(Theme.Accent, 1.6f * Sc);
+            using var pen = new Pen(color, 1.8f * Sc);
             g.DrawLines(pen, line.ToArray());
         }
 
@@ -109,6 +109,7 @@ sealed class BatteryFlyout : TabbedFlyout
         protected override void OnClick(EventArgs e)
         {
             if (!app.Settings.BatteryPinned.Remove(d.Id)) app.Settings.BatteryPinned.Add(d.Id); // plusieurs appareils épinglables
+            app.Settings.BatteryAuto = false; // choix fait à la main : plus de « le plus faible » d'office
             app.Settings.Save();
             m.UpdateIcon();
             app.Taskbar.Refresh();

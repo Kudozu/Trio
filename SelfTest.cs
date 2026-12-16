@@ -22,6 +22,13 @@ static class SelfTest
         Check(TaskbarBar.Fit(185, 30, 0, 500, zones, -1) == 70, "poussé vers la gauche seulement");
         Check(TaskbarBar.Fit(120, 30, 0, 500, zones, 1) == 200, "poussé vers la droite seulement");
         Check(TaskbarBar.Fit(20, 30, 0, 500, new List<(int L, int R)> { (0, 60) }, -1) == 60, "pas de place à gauche : au plus près");
+        // Chaîne collée : un absent garde sa place dans l'ordre (ici « dictate », masqué, entre « player » et « mic »).
+        var oldGlue = new Dictionary<string, string> { ["player"] = "c-0", ["dictate"] = "c-195", ["mic"] = "c-255", ["bat"] = "t-0", ["cap"] = "t-60" };
+        var newGlue = new Dictionary<string, string> { ["player"] = "c-0", ["mic"] = "c-195", ["cap"] = "t-0" };
+        TaskbarBar.KeepAbsentInOrder(newGlue, oldGlue, new() { "player", "mic", "cap" });
+        int D(string k) => int.Parse(newGlue[k][2..]);
+        Check(D("player") < D("dictate") && D("dictate") < D("mic"), "absent gardé au milieu de sa chaîne");
+        Check(D("bat") < D("cap"), "absent en tête : les présents passent derrière");
 
         Check(HidPP.VoltageToPercent(4200) == 100 && HidPP.VoltageToPercent(3400) == 0, "tension bornes");
         Check(HidPP.VoltageToPercent(3811) == 50 && HidPP.VoltageToPercent(3835) is > 50 and < 60, "tension interpolation");
@@ -29,6 +36,30 @@ static class SelfTest
         Check(HidPP.ParseUnified(new byte[] { 0x11, 1, 4, 0x1A, 0, 2, 1, 0 }) == (20, true), "unified niveau + charge");
 
         // Choix d'écran : 2 écrans → Masqué, Écran 1, Écran 2, Les deux ; 3 écrans → … Écran 3, Tous.
+        // Boutons collés A B C contre les icônes de Windows (à droite, dès 200) : C glissé entre A et B → A C B, toujours collés à 200.
+        var grp = new Dictionary<string, (int L, int R)> { ["A"] = (110, 140), ["B"] = (140, 170), ["C"] = (170, 200) };
+        var ins = TaskbarBar.Insert("C", 125, 30, grp, new() { (200, 300) }, 6, 0, 1000);
+        Check(ins != null && ins["A"] == 110 && ins["C"] == 140 && ins["B"] == 170, "insérer entre deux boutons");
+        // Bouton venu d'ailleurs : le groupe s'agrandit du côté libre (gauche), le bord contre Windows ne bouge pas.
+        ins = TaskbarBar.Insert("D", 135, 30, grp, new() { (200, 300) }, 6, 0, 1000);
+        Check(ins != null && ins["A"] == 80 && ins["D"] == 110 && ins["B"] == 140 && ins["C"] == 170, "groupe qui s'écarte");
+        Check(TaskbarBar.Insert("D", 500, 30, grp, new() { (200, 300) }, 6, 0, 1000) == null, "hors du groupe : place libre");
+
+        // Barre cachée : une appli non épinglée de plus = une icône de plus ; groupe centré qui s'élargit des deux côtés.
+        var cmp = StringComparer.OrdinalIgnoreCase;
+        Check(TaskbarGuess.Delta(new(new[] { "a" }, cmp), new(new[] { "A", "b", "c" }, cmp), new(new[] { "c" }, cmp)) == 1, "icônes estimées");
+        Check(TaskbarGuess.Grow((100, 200), 2, 40, 0) == (60, 240) && TaskbarGuess.Grow((10, 200), 2, 40, 0) == (10, 280), "groupe estimé");
+
+        Check(TaskbarGuess.Button("Firefox - 1 fenêtre en cours d'exécution épinglé") == ("Firefox", true)
+            && TaskbarGuess.Button("Paint - 1 fenêtre en cours d'exécution") == ("Paint", false)
+            && TaskbarGuess.Button("Arke épinglé") == ("Arke", true), "icône épinglée reconnue");
+
+        // Extension Firefox : clé de l'exemple du RFC 6455 ; une page web (Origin https://…) est refusée.
+        Check(BrowserTabs.Handshake("GET / HTTP/1.1\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: moz-extension://abc\r\n\r\n", out var acc) && acc == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", "lien extension");
+        Check(!BrowserTabs.Handshake("GET / HTTP/1.1\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: https://evil.example\r\n\r\n", out _), "page web refusée");
+        Check(BrowserTabs.Parse("{\"type\":\"tabs\",\"tabs\":[{\"id\":3,\"title\":\"A\",\"playing\":true,\"volume\":2}]}"u8.ToArray()) is [{ Id: 3, Playing: true, Volume: 1 }]
+            && BrowserTabs.Parse("{\"type\":\"x\"}"u8.ToArray()) == null, "onglets reçus");
+
         Check(Taskbars.Choices(2).Length == 4 && Taskbars.Choices(3).Length == 5 && Taskbars.Choices(1).Length == 2, "choix d'écrans");
         Check(Taskbars.IndexOf(1, 2) == 1 && Taskbars.IndexOf(2, 2) == 2 && Taskbars.IndexOf(3, 2) == 3 && Taskbars.IndexOf(-1, 3) == 4 && Taskbars.IndexOf(0, 3) == 0, "écran → choix");
         Check(Taskbars.IndexOf(4, 2) == 0 && Taskbars.ValueOf(3, 3) == 4 && Taskbars.ValueOf(4, 3) == -1 && Taskbars.ValueOf(0, 3) == 0, "choix → écran");

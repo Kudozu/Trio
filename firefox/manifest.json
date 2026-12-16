@@ -1,0 +1,20 @@
+{
+  "manifest_version": 2,
+  "name": "Trio – onglets qui font du son",
+  "version": "1.0.0",
+  "description": "Montre dans l'appli Trio chaque onglet qui joue du son : pause et volume onglet par onglet. Ne parle qu'à Trio, sur cet ordinateur.",
+  "homepage_url": "https://github.com/Kudozu/Trio",
+  "icons": { "48": "icon.svg", "96": "icon.svg" },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "trio-tabs@kudozu.github.io",
+      "strict_min_version": "115.0",
+      "data_collection_permissions": { "required": ["none"] }
+    }
+  },
+  "permissions": ["tabs"],
+  "background": { "scripts": ["background.js"] },
+  "content_scripts": [
+    { "matches": ["<all_urls>"], "js": ["content.js"], "all_frames": true, "run_at": "document_start" }
+  ]
+}

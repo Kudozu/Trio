@@ -17,6 +17,7 @@ public sealed class AppSettings
     public bool BatteryColors { get; set; } = true;      // vert / jaune / rouge selon la batterie
     public int TaskbarBatteryShow { get; set; }          // ce qu'affiche la barre : index de BatteryFlyout.TaskbarShows
     public List<string> BatteryPinned { get; set; } = new(); // appareils épinglés : un bouton chacun sur la barre
+    public bool BatteryAuto { get; set; } = true; // rien d'épinglé : montrer le plus faible (faux dès qu'on épingle ou désépingle à la main)
     /// <summary>Ancien réglage (un seul appareil épinglé) : lu une fois et versé dans <see cref="BatteryPinned"/>.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? BatteryPinnedDevice { get => null; set { if (value != null && !BatteryPinned.Contains(value)) BatteryPinned.Add(value); } }
@@ -27,6 +28,7 @@ public sealed class AppSettings
     public Dictionary<string, int> TaskbarScreens { get; set; } = new(); // par bouton (trio, mic, dictate, output, player, battery) : masque des écrans (bit 0 = écran 1…), -1 = tous ; absent = écran 1 seul
     public bool TaskbarMicLevel { get; set; } = true;   // le bouton micro montre quand on parle
     public Dictionary<string, int> TaskbarX { get; set; } = new(); // position de chaque bouton de la barre (absent : place par défaut)
+    public Dictionary<string, string> TaskbarGlue { get; set; } = new(); // bouton collé aux icônes de Windows : « c-120 » = 120 px à gauche du groupe du centre (c), « t » = zone de notification, « + » = à droite
 
     // Volume
     public bool ShowMediaControls { get; set; } = true;
@@ -55,6 +57,7 @@ public sealed class AppSettings
     public List<AudioProfile> Profiles { get; set; } = new() { new() { Name = "Jeu" }, new() { Name = "Appel" }, new() { Name = "Musique" } };
     public List<int> ProfileHotkeys { get; set; } = new() { (int)(Keys.Control | Keys.Alt | Keys.D1), (int)(Keys.Control | Keys.Alt | Keys.D2), (int)(Keys.Control | Keys.Alt | Keys.D3) };
     public int OutputHotkey { get; set; } = (int)(Keys.Control | Keys.Alt | Keys.O); // sortie audio suivante
+    public int CaptureHotkey { get; set; } = (int)(Keys.Control | Keys.Alt | Keys.S); // capture d'écran
     public bool CheckUpdates { get; set; } = true;
 
     public static string DataDir =>
