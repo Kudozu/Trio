@@ -1,0 +1,12 @@
+{
+  "addons": {
+    "trio-tabs@kudozu.github.io": {
+      "updates": [
+        {
+          "version": "1.0.4",
+          "update_link": "https://github.com/Kudozu/Trio/releases/latest/download/trio-tabs.xpi"
+        }
+      ]
+    }
+  }
+}
