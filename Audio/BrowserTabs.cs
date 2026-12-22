@@ -8,7 +8,7 @@ using System.Text.Json;
 namespace Trio;
 
 /// <summary>
-/// Onglets de Firefox qui jouent du son, reçus de l'extension « Trio – onglets » (dossier firefox/).
+/// Onglets de Firefox qui jouent du son, reçus de l'extension « Trio » (dossier firefox/).
 /// Lien WebSocket sur 127.0.0.1 seulement ; refusé si la demande ne vient pas d'une extension (en-tête Origin).
 /// </summary>
 sealed class BrowserTabs : IDisposable
@@ -25,6 +25,8 @@ sealed class BrowserTabs : IDisposable
     public bool Connected => ws?.State == WebSocketState.Open;
     /// <summary>Liste d'onglets, titres ou lecture changés (pas le volume : le curseur qu'on tire ne doit pas être reconstruit).</summary>
     public event Action? Changed;
+    /// <summary>Seul le volume d'un ou plusieurs onglets a changé (dans Firefox ou depuis Trio) : les curseurs suivent sans reconstruire.</summary>
+    public event Action? VolumeChanged;
 
     public BrowserTabs(SynchronizationContext ui)
     {
@@ -139,6 +141,7 @@ sealed class BrowserTabs : IDisposable
         bool same = tabs.Count == Tabs.Count && tabs.Zip(Tabs).All(p => p.First with { Volume = 0 } == p.Second with { Volume = 0 });
         Tabs = tabs;
         if (!same) Changed?.Invoke();
+        else VolumeChanged?.Invoke();
     }
 
     /// <summary>Ouvre l'extension signée (jointe à chaque version sur GitHub) dans Firefox, qui propose de l'ajouter.</summary>
@@ -150,6 +153,8 @@ sealed class BrowserTabs : IDisposable
         catch { try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { } }
     }
 
+    /// <summary>Demande la liste à jour (panneau qui s'ouvre) : pas d'attente du prochain changement.</summary>
+    public void RequestList() => Send(new { cmd = "list" });
     public void Toggle(int tab) => Send(new { cmd = "toggle", tab });
     public void Focus(int tab) => Send(new { cmd = "focus", tab });
     public void SetVolume(int tab, int percent) => Send(new { cmd = "volume", tab, volume = percent / 100.0 });

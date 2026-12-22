@@ -22,6 +22,7 @@ sealed class VolumeFlyout : TabbedFlyout
         m.VolumesChanged += () => { foreach (var r in rows) r.Sync(); };
         m.Media.Changed += () => { UpdateSubtitle(); if (Visible && Tab == 0) Rebuild(); };
         m.Tabs.Changed += () => { if (Visible && Tab != 1) Rebuild(); };
+        VisibleChanged += (_, _) => { if (Visible) m.Tabs.RequestList(); };
         meters.Tick += (_, _) =>
         {
             master?.UpdatePeak();
@@ -225,7 +226,7 @@ sealed class VolumeFlyout : TabbedFlyout
         var t = m.Tabs;
         if (!t.Connected) { list.Add(ExtensionRow()); return; }
         list.Add(Section("Onglets de Firefox"));
-        if (t.Tabs.Count == 0) list.Add(Row("Aucun onglet ne joue de son", null));
+        if (t.Tabs.Count == 0) list.Add(Row("Aucun onglet avec du son ou de la vidéo", null));
         foreach (var tab in t.Tabs) list.Add(new TabRow(t, tab) { Height = S(64) });
     }
 
@@ -254,6 +255,15 @@ sealed class VolumeFlyout : TabbedFlyout
             slider.Value = v;
             value.Text = v + " %";
             slider.ValueChanged += nv => { tabs.SetVolume(t.Id, nv); value.Text = nv + " %"; };
+            void Follow()
+            {
+                if (slider.Dragging || tabs.Tabs.Find(x => x.Id == t.Id) is not { } now) return; // on ne reprend pas le curseur qu'on tire
+                int nv = (int)Math.Round(now.Volume * 100);
+                slider.Value = nv;
+                value.Text = nv + " %";
+            }
+            tabs.VolumeChanged += Follow;
+            Disposed += (_, _) => tabs.VolumeChanged -= Follow;
         }
 
         protected override void OnLayout(LayoutEventArgs e)

@@ -55,6 +55,7 @@ abstract class TabbedFlyout : Flyout
         var scroll = content.AutoScrollPosition;
         content.SuspendLayout();
         ClearContent();
+        content.AutoScrollPosition = Point.Empty; // sinon les lignes se posent sous l'ancien défilement : vide en haut
         var rows = new List<Control>();
         BuildTab(Tab, rows);
         int y = 0, gap = S(10), w = RowWidth;

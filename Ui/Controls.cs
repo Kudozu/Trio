@@ -23,6 +23,7 @@ sealed class Slider : PaintedControl
 
     public event Action<int>? ValueChanged;
     public bool Dim { get; set; }
+    public bool Dragging => dragging;
 
     public Slider()
     {

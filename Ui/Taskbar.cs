@@ -117,7 +117,10 @@ sealed class TaskbarWidgets : IDisposable
             {
                 bool changed = false;
                 foreach (var b in bars.ToList())
+                {
+                    b.CheckTray(); // la zone de notification s'élargit ou rétrécit souvent à ce moment-là (barre qui réapparaît), sans signal
                     if (b.HasStrips && await b.ReadZones(burstSignal.AddMilliseconds(1500)) && bars.Contains(b)) { b.Layout(animate: true); changed = true; } // glisse en douceur, comme les icônes de Windows
+                }
                 still = changed || bars.Any(b => b.Moving) ? 0 : still + 1; // attendre que les icônes s'arrêtent : la place finale vient après
                 await Task.Delay(bars.Any(b => b.Shown()) ? 15 : 40); // barre cachée : rien à suivre de près
             }
@@ -334,7 +337,7 @@ sealed class TaskbarBar : IDisposable
             if (key.StartsWith("battery:") && oldW > 0 && st.StripWidth > 0 && st.StripWidth != oldW && s.TaskbarX.TryGetValue(SaveKey(key), out int x))
                 s.TaskbarX[SaveKey(key)] = x + oldW - st.StripWidth;
         }
-        if (trayLeft == 0 || Shown()) trayLeft = TrayLeft(); // barre masquée : on garde la place lue quand elle était visible
+        if (TrayLeft() is > 0 and var tl) trayLeft = tl;
         Layout();
     }
 
@@ -351,7 +354,7 @@ sealed class TaskbarBar : IDisposable
     /// <summary>Faux quand la barre est masquée automatiquement : Windows y cache alors ses icônes et décale la zone de notification.</summary>
     public bool Shown() { var tb = Rect(); return tb.Height > 0 && Screen.FromRectangle(tb).Bounds.Contains(tb); } // entièrement sortie : pendant son glissement, les places lues sont fausses
 
-    public void CheckTray() { if (!HasStrips || !Shown()) return; int l = TrayLeft(); if (l != trayLeft) { trayLeft = l; Layout(); } }
+    public void CheckTray() { if (!HasStrips) return; int l = TrayLeft(); if (l > 0 && l != trayLeft) { trayLeft = l; Layout(); } } // lisible même barre masquée (mesuré : même place)
 
 
     /// <summary>Place tous les boutons : d'abord ceux déplacés à la main, puis les autres à leur place par défaut.</summary>
@@ -393,17 +396,22 @@ sealed class TaskbarBar : IDisposable
             var near = windows.OrderBy(z => mid < z.L ? z.L - mid : mid > z.R ? mid - z.R : 0).FirstOrDefault();
             return windows.Count == 0 || mid < near.L + (near.R - near.L) / 2L ? -1 : 1; // déjà dessus : vers le bord le plus proche
         }
-        int edge = int.MaxValue;
-        foreach (var s in mine.Where(s => Away(s) < 0).OrderByDescending(s => s.X))
+        // Les chaînes collées d'abord, puis les boutons libres autour : un bouton qui revient (casque reconnecté…)
+        // reprend sa place sans s'intercaler dans une chaîne ni la pousser.
+        foreach (var group in new[] { mine.Where(s => glued.ContainsKey(s.Key)), mine.Where(s => !glued.ContainsKey(s.Key)) })
         {
-            Put(s.Key, Math.Min(s.X, edge - s.W), -1);
-            if (placed.TryGetValue(s.Key, out var p)) edge = p.L;
-        }
-        edge = int.MinValue;
-        foreach (var s in mine.Where(s => Away(s) > 0).OrderBy(s => s.X))
-        {
-            Put(s.Key, Math.Max(s.X, edge), 1);
-            if (placed.TryGetValue(s.Key, out var p)) edge = p.R;
+            int edge = int.MaxValue;
+            foreach (var s in group.Where(s => Away(s) < 0).OrderByDescending(s => s.X))
+            {
+                Put(s.Key, Math.Min(s.X, edge - s.W), -1);
+                if (placed.TryGetValue(s.Key, out var p)) edge = p.L;
+            }
+            edge = int.MinValue;
+            foreach (var s in group.Where(s => Away(s) > 0).OrderBy(s => s.X))
+            {
+                Put(s.Key, Math.Max(s.X, edge), 1);
+                if (placed.TryGetValue(s.Key, out var p)) edge = p.R;
+            }
         }
 
         // Par défaut : logo, micro, sortie et lecteur juste à gauche des icônes du centre, batteries juste à gauche de la zone de notification.
@@ -610,8 +618,11 @@ sealed class TaskbarBar : IDisposable
     {
         if (glueChecked || !HasStrips) return;
         glueChecked = true;
+        var old = new Dictionary<string, string>(app.Settings.TaskbarGlue);
         Layout();
         SaveGlue();
+        // Ajoute seulement : un bouton écarté à cet instant (info-bulle, zone de notification pas encore à sa taille) restait décollé pour toujours
+        foreach (var (k, g) in old) app.Settings.TaskbarGlue.TryAdd(k, g);
         app.Settings.Save();
     }
 
@@ -721,10 +732,13 @@ sealed class TaskbarBar : IDisposable
         try
         {
             var all = AutomationElement.FromHandle(h).FindAll(TreeScope.Descendants, Condition.TrueCondition);
+            // Info-bulles (« Afficher les icônes cachées » au survol ou au clic de la flèche…) : ce ne sont pas des boutons, elles écartaient nos modules
+            var tips = all.Cast<AutomationElement>().Where(e => e.Current.ControlType == ControlType.ToolTip).Select(e => e.Current.BoundingRectangle).ToList();
             foreach (AutomationElement e in all)
             {
                 var c = e.Current;
                 var r = c.BoundingRectangle;
+                if (tips.Any(t => t.Contains(r))) continue;
                 if (r.IsEmpty || r.Width <= 0 || r.Width > tb.Width / 2.0) continue; // cadres qui couvrent toute la barre
                 double mid = r.Top + r.Height / 2;
                 if (mid < tb.Top || mid > tb.Bottom) continue; // hors de la barre : menu du clic droit, aperçus, fenêtres surgissantes
@@ -844,6 +858,7 @@ sealed class TaskbarStrip : Form
     public TaskbarStrip(string key, TaskbarBar bar)
     {
         (Key, this.bar) = (key, bar);
+        Text = key; // nom du bouton pour les outils (lecteurs d'écran, tests)
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
