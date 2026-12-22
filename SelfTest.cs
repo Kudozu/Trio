@@ -70,6 +70,20 @@ static class SelfTest
         Check(BatteryHistory.HoursLeft(new() { new(0, 80), new(10, 79) }, 10) == null, "autonomie : trop peu de recul");
         Check(BatteryHistory.Format(14) == "~14 h restantes" && BatteryHistory.Format(72) == "~3 j restants", "autonomie : texte");
 
+        // La barre refuse le bouton (ouverture de session) : pas de plantage, et le bouton s'insère à l'essai suivant.
+        using (var parent = new Form())
+        using (var strip = new TaskbarStrip("test", new TaskbarBar(null!, 0)))
+        {
+            var items = new List<TaskbarStrip.Item> { new("", null, "test", () => { }, "") };
+            TaskbarStrip.ParentForTest = 0xDEAD;
+            strip.SetItems(items);
+            Check(!strip.IsHandleCreated && strip.StripWidth > 0, "bouton refusé par la barre : pas de plantage");
+            TaskbarStrip.ParentForTest = parent.Handle; // fenêtre à nous : la vraie barre refuse les boutons de l'autotest
+            strip.SetItems(items);
+            Check(strip.IsHandleCreated, "bouton refusé par la barre : nouvel essai");
+            TaskbarStrip.ParentForTest = null;
+        }
+
         Console.WriteLine(fails == 0 ? "Tous les tests sont OK" : $"{fails} échec(s)");
         return fails;
     }

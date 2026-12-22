@@ -880,7 +880,17 @@ sealed class TaskbarStrip : Form
 
     protected override CreateParams CreateParams
     {
-        get { var cp = base.CreateParams; cp.ExStyle |= 0x80000 | 0x08000000; cp.Style |= 0x04000000; cp.Parent = bar?.Handle() ?? IntPtr.Zero; return cp; } // bar : null pendant le constructeur de Form // LAYERED | NOACTIVATE, CLIPSIBLINGS
+        get { var cp = base.CreateParams; cp.ExStyle |= 0x80000 | 0x08000000; cp.Style |= 0x04000000; cp.Parent = ParentForTest ?? bar?.Handle() ?? IntPtr.Zero; return cp; } // bar : null pendant le constructeur de Form // LAYERED | NOACTIVATE, CLIPSIBLINGS
+    }
+
+    internal static IntPtr? ParentForTest; // autotest : simule une barre qui refuse nos boutons
+
+    /// <summary>Insère le bouton dans la barre. Faux si Windows refuse (ouverture de session, Explorateur en plein démarrage) : on réessaie toutes les 2 s.</summary>
+    bool EnsureHandle()
+    {
+        if (IsHandleCreated) return true;
+        try { CreateHandle(); return true; }
+        catch (System.ComponentModel.Win32Exception) { reattach.Start(); return false; }
     }
 
     protected override void OnHandleDestroyed(EventArgs e)
@@ -898,7 +908,7 @@ sealed class TaskbarStrip : Form
         this.sig = sig;
         items = newItems;
         if (items.Count == 0) { StripWidth = 0; if (Visible) Hide(); return; }
-        if (!IsHandleCreated) CreateHandle();
+        EnsureHandle();
         float sc = bar.Scale; // suit la taille de la barre de cet écran
         var font = Theme.TextFont(12, sc);
         int h = bar.Rect().Height, x = 0;
@@ -973,7 +983,7 @@ sealed class TaskbarStrip : Form
         var scr = Screen.FromRectangle(tb).Bounds;
         bool bottom = tb.Width > tb.Height && tb.Top > scr.Top + scr.Height / 2; // barre en bas seulement
         if (items.Count == 0 || StripWidth == 0 || !bottom) { if (Visible) Hide(); return; }
-        if (!IsHandleCreated) CreateHandle();
+        if (!EnsureHandle()) return;
 
         float sc = bar.Scale; // suit la taille de la barre de cet écran
         int h = tb.Height, width = StripWidth;
